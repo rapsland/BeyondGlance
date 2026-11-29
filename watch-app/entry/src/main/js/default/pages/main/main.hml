@@ -1,0 +1,74 @@
+<div class="screen">
+    <!-- VIEW 1: DUAL GLANCE -->
+    <div class="page" if="{{view == 'dual'}}">
+        <text class="dots" onclick="nextView">1/3  Ansicht</text>
+
+        <div class="card-top" onclick="openLibre">
+            <text class="bg-main" style="color: {{bgColor}};">{{bgVal}} {{bgTrend}} {{bgDelta}}</text>
+            <text class="card-sub">LIBRE  {{bgAge}}</text>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text">{{syncText}}</text>
+        </div>
+
+        <div class="card-bot" onclick="openMarstek">
+            <div class="soc-track">
+                <div class="soc-fill" style="width: {{socBarW}}; background-color: {{socColor}};"></div>
+            </div>
+            <text class="soc-val" style="color: {{socColor}};">{{socText}}  {{pvText}}</text>
+            <text class="card-sub">{{gridShort}}</text>
+        </div>
+    </div>
+
+    <!-- VIEW 2: LIBREGLANCE DETAIL + 3H BARS -->
+    <div class="page" if="{{view == 'libre'}}">
+        <text class="dots" onclick="nextView">2/3  Libre</text>
+
+        <text class="hero-val" style="color: {{bgColor}};">{{bgVal}} {{bgTrend}}</text>
+        <text class="detail-sub">{{bgDelta}} mg/dL | {{bgAge}}</text>
+
+        <div class="chart-box">
+            <div class="bar-col"><div class="bar-fg" style="height: {{b0h}}; background-color: {{b0c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b1h}}; background-color: {{b1c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b2h}}; background-color: {{b2c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b3h}}; background-color: {{b3c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b4h}}; background-color: {{b4c}};"></div></div>
+        </div>
+
+        <div class="btn-row">
+            <div class="btn-sync" onclick="requestSync">
+                <text class="btn-label">Sync</text>
+            </div>
+            <div class="btn-back" onclick="openDual">
+                <text class="btn-label">Zurueck</text>
+            </div>
+        </div>
+    </div>
+
+    <!-- VIEW 3: MARSTEKBEYOND DETAIL -->
+    <div class="page" if="{{view == 'marstek'}}">
+        <text class="dots" onclick="nextView">3/3  Marstek</text>
+
+        <text class="hero-val" style="color: {{socColor}};">{{socText}}</text>
+        <div class="soc-track-lg">
+            <div class="soc-fill-lg" style="width: {{socBarW}}; background-color: {{socColor}};"></div>
+        </div>
+
+        <div class="metric-box">
+            <text class="metric-main">{{pvLine}}</text>
+            <text class="metric-main">{{outLine}}</text>
+            <text class="metric-main">{{gridLine}}</text>
+            <text class="metric-main">{{dailyLine}}</text>
+        </div>
+
+        <div class="btn-row">
+            <div class="btn-sync" onclick="requestSync">
+                <text class="btn-label">Sync</text>
+            </div>
+            <div class="btn-back" onclick="openDual">
+                <text class="btn-label">Zurueck</text>
+            </div>
+        </div>
+    </div>
+</div>

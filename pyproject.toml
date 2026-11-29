@@ -1,0 +1,11 @@
+[project]
+name = "huawei-watch-beyondglance"
+version = "1.1.2"
+description = "Huawei Watch GT 2 Pro Lite Wearable build tools and Android companion for LibreGlance and MarstekBeyond"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.beyondglance]
+bundle_name = "de.rapsland.beyondglance"
+phone_package = "de.rapsland.huaweiwatch"
+target_resolution = "454x454"

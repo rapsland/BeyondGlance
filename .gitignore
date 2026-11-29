@@ -1,0 +1,15 @@
+watch-app/build/
+watch-app/.idea/
+dist/
+signing/
+!signing/README.md
+android-companion/.gradle/
+android-companion/.kotlin/
+android-companion/local.properties
+android-companion/app/build/
+android-companion/build/
+__pycache__/
+*.pyc
+.DS_Store
+
+.sdk/
