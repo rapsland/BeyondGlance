@@ -31,7 +31,7 @@ Huawei sperrt beim offiziellen `com.huawei.hms:wearengine` Android-SDK den P2P-D
 ## Projektstruktur
 
 - `watch-app/` – OpenHarmony Lite Wearable JS-App (`de.rapsland.beyondglance`, `454×454`, API 4/5)
-- `tools/` – Windows-Build- & Signing-Pipeline für **DevEco Studio** (`C:\Program Files\Huawei\DevEco Studio`):
+- `tools/` – Windows-Build- & Signing-Pipeline für **DevEco Studio** / OpenHarmony SDK:
   - `make_watch_icons.py` – Erzeugt `icon.png` (`114×114`) und `icon_small.png` (`41×41`, Pflicht gegen Fehler `103`)
   - `setup_signing.py` – Erzeugt lokalen ECC-P256 Keystore (`.p12`) und CSR (`.csr`)
   - `build_watch_app.py` – Kompiliert (`ace-loader`), packt (`restool` + `haptobin`), signiert (`hap-sign-tool`) und kopiert das fertige `.bin` direkt in `android-companion/app/src/main/assets/`
@@ -44,9 +44,9 @@ Huawei sperrt beim offiziellen `com.huawei.hms:wearengine` Android-SDK den P2P-D
 
 ### 1. Android-APKs auf dem Smartphone installieren
 Baue oder installiere die drei Debug-APKs:
-1. **LibreGlance (`v1.12.0`)**: `C:\Users\Rapsland\Python_projects\LibreGlance\app\build\outputs\apk\debug\LibreGlance_v1.12.0_debug.apk`
-2. **MarstekBeyond (`v1.10.0`)**: `C:\Users\Rapsland\Python_projects\MarstekBeyond\app\build\outputs\apk\debug\app-debug.apk`
-3. **BeyondGlance Watch (`v1.0.0`)**: `C:\Users\Rapsland\Python_projects\Huawei_Watch\android-companion\app\build\outputs\apk\debug\BeyondGlanceWatch_v1.0.0_debug.apk`
+1. **LibreGlance**: `<LibreGlance>/app/build/outputs/apk/debug/LibreGlance_v*_debug.apk`
+2. **MarstekBeyond**: `<MarstekBeyond>/app/build/outputs/apk/debug/app-debug.apk`
+3. **BeyondGlance Watch**: `android-companion/app/build/outputs/apk/debug/BeyondGlanceWatch_v*_debug.apk`
 
 ### 2. GT 2 Pro verbinden & UDID auslesen
 1. Falls **Huawei Health** aktiv mit der GT 2 Pro verbunden ist, kurz in den Android-App-Einstellungen **Stopp erzwingen** (oder Bluetooth-Zugriff pausieren), damit die Uhr frei wird.
@@ -55,7 +55,7 @@ Baue oder installiere die drei Debug-APKs:
 4. Sobald verbunden, erscheint die 64-stellige **Watch UDID** → auf **Kopieren** tippen.
 
 ### 3. Einmalig Watch-App signieren (Huawei Developer Account)
-1. Auf dem PC im Ordner `C:\Users\Rapsland\Python_projects\Huawei_Watch` ausführen:
+1. Im Projekt-Root ausführen:
    ```powershell
    python tools/setup_signing.py
    ```
@@ -90,15 +90,15 @@ Baue oder installiere die drei Debug-APKs:
 python tools/build_watch_app.py --skip-sign
 
 # 2. Android-Projekte mit Android Studio JDK bauen & testen
-$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
-$env:ANDROID_HOME = "C:\Users\Rapsland\AppData\Local\Android\Sdk"
+$env:JAVA_HOME = "<Pfad-zu-Android-Studio>\jbr"
+$env:ANDROID_HOME = "<Pfad-zum-Android-Sdk>"
 
-cd C:\Users\Rapsland\Python_projects\LibreGlance
+cd ..\LibreGlance
 .\gradlew.bat testDebugUnitTest assembleDebug
 
-cd C:\Users\Rapsland\Python_projects\MarstekBeyond
+cd ..\MarstekBeyond
 .\gradlew.bat testDebugUnitTest assembleDebug
 
-cd C:\Users\Rapsland\Python_projects\Huawei_Watch\android-companion
+cd ..\Huawei_Watch\android-companion
 .\gradlew.bat testDebugUnitTest assembleDebug
 ```
