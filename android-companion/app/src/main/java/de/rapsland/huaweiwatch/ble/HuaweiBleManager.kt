@@ -98,6 +98,7 @@ class HuaweiBleManager(
     private val writeMutex = Mutex()
     private val p2pMutex = Mutex()
     private var presenceJob: Job? = null
+    private var periodicRefreshJob: Job? = null
     private val parser = HuaweiPacketParser()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.GERMANY)
 
@@ -399,6 +400,8 @@ class HuaweiBleManager(
         connectJob = null
         presenceJob?.cancel()
         presenceJob = null
+        periodicRefreshJob?.cancel()
+        periodicRefreshJob = null
         rfcommReadJob?.cancel()
         rfcommReadJob = null
         runCatching { rfcommSocket?.close() }
@@ -582,6 +585,7 @@ class HuaweiBleManager(
             // Send an initial P2P snapshot right away if the watch app is open
             pushSnapshotToWatch(forceIfInactive = true)
             startWatchAppPresenceLoop()
+            startPeriodicSourceRefreshLoop()
         } catch (e: Exception) {
             appendLog(LogKind.ERROR, "Pairing fehlgeschlagen: ${e.message}")
             disconnectInternal(keepKeys = true)
@@ -698,6 +702,22 @@ class HuaweiBleManager(
         runCatching { context.sendBroadcast(libreIntent) }
         runCatching { context.sendBroadcast(marstekIntent) }
         appendLog(LogKind.INFO, "Sync-Anfrage an LibreGlance & MarstekBeyond gesendet (force=$forceNetwork)")
+    }
+
+    private fun startPeriodicSourceRefreshLoop() {
+        periodicRefreshJob?.cancel()
+        periodicRefreshJob = scope.launch {
+            requestSourceAppRefresh(forceNetwork = false)
+            while (session.isPaired) {
+                delay(15L * 60L * 1000L)
+                if (!session.isPaired) break
+                requestSourceAppRefresh(forceNetwork = true)
+                delay(8_000L)
+                if (session.isPaired) {
+                    pushSnapshotToWatch(forceIfInactive = false)
+                }
+            }
+        }
     }
 
     private fun startWatchAppPresenceLoop() {
