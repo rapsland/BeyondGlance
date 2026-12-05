@@ -1,7 +1,7 @@
 <div class="screen">
     <!-- VIEW 1: DUAL GLANCE -->
     <div class="page" if="{{view == 'dual'}}">
-        <text class="dots" onclick="nextView">1/3  Ansicht</text>
+        <text class="dots" onclick="nextView">BeyondGlance</text>
 
         <div class="card-top" onclick="openLibre">
             <text class="bg-main" style="color: {{bgColor}};">{{bgVal}} {{bgTrend}} {{bgDelta}}</text>
@@ -23,12 +23,18 @@
 
     <!-- VIEW 2: LIBREGLANCE DETAIL + 3H BARS -->
     <div class="page" if="{{view == 'libre'}}">
-        <text class="dots" onclick="nextView">2/3  Libre</text>
+        <text class="dots" onclick="nextView">Libre</text>
 
         <text class="hero-val" style="color: {{bgColor}};">{{bgVal}} {{bgTrend}}</text>
         <text class="detail-sub">{{bgDelta}} mg/dL | {{bgAge}}</text>
 
         <div class="chart-box">
+            <div class="y-axis">
+                <text class="y-lbl-top">150</text>
+                <text class="y-lbl">100</text>
+                <text class="y-lbl">50</text>
+            </div>
+            <div class="y-line"></div>
             <div class="bar-col"><div class="bar-fg" style="height: {{b0h}}; background-color: {{b0c}};"></div></div>
             <div class="bar-col"><div class="bar-fg" style="height: {{b1h}}; background-color: {{b1c}};"></div></div>
             <div class="bar-col"><div class="bar-fg" style="height: {{b2h}}; background-color: {{b2c}};"></div></div>
@@ -48,7 +54,7 @@
 
     <!-- VIEW 3: MARSTEKBEYOND DETAIL -->
     <div class="page" if="{{view == 'marstek'}}">
-        <text class="dots" onclick="nextView">3/3  Marstek</text>
+        <text class="dots" onclick="nextView">Marstek</text>
 
         <text class="hero-val" style="color: {{socColor}};">{{socText}}</text>
         <div class="soc-track-lg">

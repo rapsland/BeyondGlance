@@ -1,0 +1,222 @@
+package de.rapsland.huaweiwatch.service
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import de.rapsland.huaweiwatch.BeyondGlanceApp
+import de.rapsland.huaweiwatch.data.NotificationDefaults
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Captures Android notifications (WhatsApp, Signal, Telegram, SMS, Email, Calls) and forwards them
+ * directly to the GT 2 Pro via LinkLayer ServiceID `0x02` (`0x01` push, `0x06` dismiss).
+ *
+ * Privacy: Notification titles, senders, and message bodies are NEVER logged or persisted.
+ */
+class WatchNotificationListenerService : NotificationListenerService() {
+
+    private data class ForwardedEntry(
+        val watchId: Int,
+        val msgType: Int,
+        val fingerprint: Int,
+        val timestampMs: Long
+    )
+
+    private val activeKeyMap = ConcurrentHashMap<String, ForwardedEntry>()
+    private val recentDedupeMap = ConcurrentHashMap<String, Long>()
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (sbn == null) return
+        val pkg = sbn.packageName ?: return
+        val app = applicationContext as? BeyondGlanceApp ?: return
+        val state = app.hubStore.state.value
+        if (!state.notificationBridgeEnabled) return
+        if (!app.bleManager.session.isPaired) return
+
+        if (pkg == packageName || pkg == HUAWEI_HEALTH_PACKAGE) return
+        val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val isCall = notification.category == Notification.CATEGORY_CALL
+        val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+            (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+        if (isOngoing && !isCall) return
+
+        if (pkg !in state.seenNotificationPackages) {
+            app.hubStore.recordSeenNotificationPackage(pkg)
+        }
+        if (!state.isAppNotificationEnabled(pkg)) {
+            return
+        }
+
+        val extras = notification.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val body = (if (bigText.isNotEmpty()) bigText else normalText).take(512)
+        if (title.isEmpty() && body.isEmpty()) return
+
+        val appLabel = resolveAppLabel(pkg)
+        val sender = subText.ifBlank { appLabel }.take(64)
+        val finalTitle = title.ifBlank { appLabel }.take(96)
+        val nowMs = System.currentTimeMillis()
+        val contentFingerprint = (pkg + "|" + finalTitle + "|" + body).hashCode()
+
+        // Deduplicate rapid WhatsApp/messenger summary re-posts within 3 seconds
+        val prev = activeKeyMap[sbn.key]
+        if (prev != null && prev.fingerprint == contentFingerprint && (nowMs - prev.timestampMs) < 3_000L) {
+            return
+        }
+        val dedupeKey = "$pkg:$contentFingerprint"
+        val prevGlobalMs = recentDedupeMap[dedupeKey]
+        if (prevGlobalMs != null && (nowMs - prevGlobalMs) < 3_000L) {
+            return
+        }
+        recentDedupeMap[dedupeKey] = nowMs
+        if (recentDedupeMap.size > 128) {
+            val cutoff = nowMs - 10_000L
+            recentDedupeMap.entries.removeIf { it.value < cutoff }
+        }
+
+        val postSec = ((sbn.postTime.takeIf { it > 0L } ?: nowMs) / 1000L).toInt()
+        cacheReplyActionIfAvailable(sbn.key, pkg, sender.ifBlank { finalTitle }, notification)
+        app.bleManager.forwardPhoneNotification(
+            packageName = pkg,
+            title = finalTitle,
+            sender = sender,
+            text = body,
+            timestampSec = postSec,
+            onSent = { watchId, msgType ->
+                if (activeKeyMap.size > 256) {
+                    activeKeyMap.clear()
+                }
+                activeKeyMap[sbn.key] = ForwardedEntry(watchId, msgType, contentFingerprint, nowMs)
+            }
+        )
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn == null) return
+        replyableLock.let { synchronized(it) { replyableNotifications.removeAll { r -> r.key == sbn.key } } }
+        val entry = activeKeyMap.remove(sbn.key) ?: return
+        val app = applicationContext as? BeyondGlanceApp ?: return
+        if (!app.hubStore.state.value.notificationBridgeEnabled) return
+        app.bleManager.dismissPhoneNotification(entry.watchId, entry.msgType)
+    }
+
+    override fun onInterruptionFilterChanged(interruptionFilter: Int) {
+        val app = applicationContext as? BeyondGlanceApp ?: return
+        val state = app.hubStore.state.value
+        if (!state.dndSyncFromPhone) return
+        val dndActive = when (interruptionFilter) {
+            INTERRUPTION_FILTER_NONE,
+            INTERRUPTION_FILTER_PRIORITY,
+            INTERRUPTION_FILTER_ALARMS -> true
+            INTERRUPTION_FILTER_ALL -> false
+            else -> return
+        }
+        if (state.dndEnabled != dndActive) {
+            app.hubStore.updateDndSettings(
+                enabled = dndActive,
+                allDay = state.dndAllDay,
+                startHour = state.dndStartHour,
+                startMin = state.dndStartMin,
+                endHour = state.dndEndHour,
+                endMin = state.dndEndMin,
+                syncFromPhone = true
+            )
+            app.bleManager.applyDndSettings()
+        }
+    }
+
+    private fun cacheReplyActionIfAvailable(
+        key: String,
+        pkg: String,
+        sender: String,
+        notification: Notification
+    ) {
+        val actions = notification.actions ?: return
+        for (action in actions) {
+            val inputs = action.remoteInputs ?: continue
+            val ri = inputs.firstOrNull() ?: continue
+            val pi = action.actionIntent ?: continue
+            synchronized(replyableLock) {
+                replyableNotifications.removeAll { it.key == key }
+                replyableNotifications.add(0, ReplyableNotification(key, pkg, sender, pi, ri))
+                while (replyableNotifications.size > 10) {
+                    replyableNotifications.removeAt(replyableNotifications.lastIndex)
+                }
+            }
+            return
+        }
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        return runCatching {
+            val pm = packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(pkg, 0)
+            }
+            pm.getApplicationLabel(info).toString()
+        }.getOrDefault(pkg.substringAfterLast('.'))
+    }
+
+    companion object {
+        private const val HUAWEI_HEALTH_PACKAGE = "com.huawei.health"
+
+        data class ReplyableNotification(
+            val key: String,
+            val packageName: String,
+            val sender: String,
+            val pendingIntent: PendingIntent,
+            val remoteInput: RemoteInput
+        )
+
+        private val replyableLock = Any()
+        private val replyableNotifications = ArrayList<ReplyableNotification>()
+
+        fun replyableCount(): Int = synchronized(replyableLock) { replyableNotifications.size }
+
+        fun sendQuickReply(context: Context, message: String, targetIndex: Int = 0): String? {
+            if (message.isBlank()) return null
+            val target = synchronized(replyableLock) {
+                replyableNotifications.getOrNull(targetIndex) ?: replyableNotifications.firstOrNull()
+            } ?: return null
+
+            val results = Bundle().apply {
+                putCharSequence(target.remoteInput.resultKey, message)
+            }
+            val fillIntent = Intent()
+            RemoteInput.addResultsToIntent(arrayOf(target.remoteInput), fillIntent, results)
+            return runCatching {
+                target.pendingIntent.send(context, 0, fillIntent)
+                target.sender
+            }.getOrNull()
+        }
+
+        val DEFAULT_ALLOWED_PACKAGES: Set<String>
+            get() = NotificationDefaults.DEFAULT_ALLOWED_PACKAGES
+
+        fun isNotificationAccessGranted(context: Context): Boolean {
+            val flat = runCatching {
+                Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            }.getOrNull().orEmpty()
+            val expected = ComponentName(context, WatchNotificationListenerService::class.java).flattenToString()
+            val shortName = ComponentName(context, WatchNotificationListenerService::class.java).flattenToShortString()
+            return flat.split(':').any { it == expected || it == shortName }
+        }
+    }
+}

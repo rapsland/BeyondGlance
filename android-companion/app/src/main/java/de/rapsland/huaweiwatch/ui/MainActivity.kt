@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,14 +38,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,27 +56,27 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -84,12 +86,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import de.rapsland.huaweiwatch.BeyondGlanceApp
 import de.rapsland.huaweiwatch.BuildConfig
 import de.rapsland.huaweiwatch.ble.BleUiState
 import de.rapsland.huaweiwatch.ble.HuaweiBleManager
 import de.rapsland.huaweiwatch.data.HubState
-import de.rapsland.huaweiwatch.data.HubStore
+import de.rapsland.huaweiwatch.data.WorkoutSummaryRecord
 import de.rapsland.huaweiwatch.protocol.LogKind
 import de.rapsland.huaweiwatch.protocol.PairingMethod
 import de.rapsland.huaweiwatch.service.WatchBridgeService
@@ -133,201 +138,186 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+enum class Screen(val title: String) {
+    SLEEP("Schlaf"),
+    ACTIVITY("Aktivität"),
+    HEART("Herzfrequenz"),
+    SPO2_TEMP("SpO2 & Hauttemperatur"),
+    STRESS("Stress"),
+    WORKOUT_DETAIL("Trainingsdetails"),
+    LIBRE("Glukose (Libre)"),
+    MARSTEK("Energie (Marstek)"),
+    NOTIFICATIONS("Benachrichtigungen"),
+    HEALTH_MONITORING("Gesundheitsüberwachung"),
+    WEATHER("Wetterbericht"),
+    WATCH_APP("BeyondGlance Watch-App"),
+    ALARMS("Wecker"),
+    DND_GESTURES("Nicht stören & Gesten"),
+    FIND_DEVICE("Gerät suchen"),
+    MUSIC("Musik & Mediensteuerung"),
+    CONTACTS("Favoriten-Kontakte"),
+    QUICK_REPLIES("Schnellantworten"),
+    FIRMWARE("Firmware & Systeminfo"),
+    CONNECTION("Verbindung & Kopplung"),
+    INSTALLER("Uhr-Apps & Zifferblätter"),
+    LOG("Protokoll"),
+    ABOUT("Über")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
     val hubState by app.hubStore.state.collectAsState()
     val bleState by app.bleManager.uiState.collectAsState()
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var screen by rememberSaveable { mutableStateOf<Screen?>(null) }
+    var selectedWorkout by remember { mutableStateOf<WorkoutSummaryRecord?>(null) }
+
+    BackHandler(enabled = screen != null) {
+        screen = null
+    }
 
     val tabs = listOf(
-        "Übersicht" to Icons.Default.Dashboard,
-        "GT 2 Pro" to Icons.Default.Watch,
-        "Installer" to Icons.Default.Download,
-        "Protokoll" to Icons.Default.Terminal
+        "Gesundheit" to Icons.Default.Favorite,
+        "Training" to Icons.AutoMirrored.Filled.DirectionsRun,
+        "Geräte" to Icons.Default.Watch,
+        "Ich" to Icons.Default.Person
     )
 
+    val activeScreen = screen
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("BeyondGlance Watch", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(
-                            text = if (bleState.isPaired) {
-                                "Verbunden: ${bleState.connectedName ?: "GT 2 Pro"}"
-                            } else {
-                                "v${BuildConfig.VERSION_NAME} · ${bleState.pairingStage.labelDe}"
-                            },
-                            fontSize = 12.sp,
-                            color = if (bleState.isPaired) Color(0xFF34D399) else Color(0xFF9CA3AF)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B1220))
-            )
+            if (activeScreen != null) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { screen = null }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                        }
+                    },
+                    title = {
+                        Text(activeScreen.title, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B1220))
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(tabs[selectedTab].first, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                text = if (bleState.isPaired) {
+                                    "Verbunden: ${bleState.connectedName ?: "GT 2 Pro"}"
+                                } else {
+                                    "v${BuildConfig.VERSION_NAME} · ${bleState.pairingStage.labelDe}"
+                                },
+                                fontSize = 12.sp,
+                                color = if (bleState.isPaired) Color(0xFF34D399) else Color(0xFF9CA3AF)
+                            )
+                        }
+                    },
+                    actions = {
+                        if (selectedTab == 0 || selectedTab == 1) {
+                            IconButton(onClick = {
+                                app.bleManager.refreshHealthFromWatch()
+                                app.bleManager.requestSourceAppRefresh(true)
+                            }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Aktualisieren")
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B1220))
+                )
+            }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0B1220)) {
-                tabs.forEachIndexed { idx, (label, icon) ->
-                    NavigationBarItem(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    )
+            if (activeScreen == null) {
+                NavigationBar(containerColor = Color(0xFF0B1220)) {
+                    tabs.forEachIndexed { idx, (label, icon) ->
+                        NavigationBarItem(
+                            selected = selectedTab == idx,
+                            onClick = { selectedTab = idx },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
                 }
             }
         }
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .background(Color(0xFF070B14))
         ) {
-            when (selectedTab) {
-                0 -> OverviewTab(hubState, bleState, app.hubStore, app.bleManager, app)
-                1 -> WatchTab(bleState, app.bleManager)
-                2 -> InstallerTab(bleState, app.bleManager)
-                3 -> LogTab(bleState, app.bleManager)
+            if (hubState.isPhoneRinging) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF7F1D1D))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Telefon-Suchalarm von GT 2 Pro aktiv!",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { app.bleManager.stopPhoneRinging() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFBBF24), contentColor = Color.Black)
+                    ) {
+                        Text("Stopp", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (activeScreen) {
+                    Screen.SLEEP -> SleepDetailScreen(hubState)
+                    Screen.ACTIVITY -> ActivityDetailScreen(hubState, bleState, app.bleManager)
+                    Screen.HEART -> HeartRateDetailScreen(hubState)
+                    Screen.SPO2_TEMP -> Spo2TempDetailScreen(hubState, bleState, app.bleManager)
+                    Screen.STRESS -> StressDetailScreen(hubState, bleState, app.bleManager)
+                    Screen.WORKOUT_DETAIL -> {
+                        val w = selectedWorkout ?: hubState.workouts.firstOrNull()
+                        if (w != null) WorkoutDetailScreen(w)
+                    }
+                    Screen.LIBRE -> LibreDetailScreen(hubState, app.bleManager)
+                    Screen.MARSTEK -> MarstekDetailScreen(hubState, app.bleManager)
+                    Screen.NOTIFICATIONS -> NotificationsScreen(hubState, bleState, app.hubStore, app.bleManager)
+                    Screen.HEALTH_MONITORING -> HealthMonitoringScreen(hubState, bleState, app.hubStore, app.bleManager)
+                    Screen.WEATHER -> WeatherSettingsScreen(hubState, app.hubStore, app.bleManager)
+                    Screen.WATCH_APP -> WatchAppSettingsScreen(hubState, bleState, app.hubStore, app.bleManager, app)
+                    Screen.ALARMS -> AlarmsScreen(hubState, bleState, app.bleManager)
+                    Screen.DND_GESTURES -> DndAndGesturesScreen(hubState, bleState, app.hubStore, app.bleManager)
+                    Screen.FIND_DEVICE -> FindDeviceScreen(hubState, bleState, app.bleManager)
+                    Screen.MUSIC -> MusicScreen(bleState, app.bleManager)
+                    Screen.CONTACTS -> ContactsScreen(hubState, bleState, app.bleManager)
+                    Screen.QUICK_REPLIES -> QuickRepliesScreen(hubState, app.hubStore, app.bleManager)
+                    Screen.FIRMWARE -> FirmwareScreen(bleState, app.bleManager)
+                    Screen.CONNECTION -> WatchTab(bleState, app.bleManager)
+                    Screen.INSTALLER -> InstallerTab(bleState, app.bleManager)
+                    Screen.LOG -> LogTab(bleState, app.bleManager)
+                    Screen.ABOUT -> AboutScreen()
+                    null -> when (selectedTab) {
+                        0 -> HealthHomeTab(hubState, bleState, onOpen = { screen = it })
+                        1 -> TrainingTab(hubState, bleState, app.bleManager, onSelectWorkout = {
+                            selectedWorkout = it
+                            screen = Screen.WORKOUT_DETAIL
+                        })
+                        2 -> DevicesTab(hubState, bleState, app.bleManager, onOpen = { screen = it })
+                        3 -> MeTab(onOpen = { screen = it })
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun OverviewTab(
-    hub: HubState,
-    ble: BleUiState,
-    store: HubStore,
-    bleManager: HuaweiBleManager,
-    app: BeyondGlanceApp
-) {
-    val context = LocalContext.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        WatchRoundPreviewCard(hub)
-
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("LibreGlance", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
-                if (hub.libre.hasValue) {
-                    val delta = hub.libre.deltaMgDl?.let { if (it >= 0) "+$it" else "$it" } ?: "--"
-                    Text(
-                        "${hub.libre.mgDl} mg/dL ${hub.libre.trendSymbol} ($delta)",
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = glucoseColor(hub.libre.alertLevel())
-                    )
-                    Text(
-                        "${hub.libre.statusLabel()} · ${hub.libre.formattedAgeDe()} · Ziel ${hub.libre.lowMgDl}–${hub.libre.highMgDl}",
-                        fontSize = 13.sp,
-                        color = Color(0xFFD1D5DB)
-                    )
-                } else {
-                    Text("Noch keine LibreGlance-Daten empfangen.", color = Color(0xFF9CA3AF))
-                }
-            }
-        }
-
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("MarstekBeyond", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
-                if (hub.marstek.hasValue) {
-                    val socInt = hub.marstek.socPercent.roundToInt().coerceIn(0, 100)
-                    Text(
-                        "$socInt% SoC · PV ${hub.marstek.pvPowerW} W · Out ${hub.marstek.outPowerW} W",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF34D399)
-                    )
-                    val gridText = if (hub.marstek.smartMeterConnected) {
-                        if (hub.marstek.gridPowerW < 0) "Einspeisung ${-hub.marstek.gridPowerW} W" else "Netzbezug +${hub.marstek.gridPowerW} W"
-                    } else {
-                        "Akku Netto ${if (hub.marstek.netBatteryW >= 0) "+" else ""}${hub.marstek.netBatteryW} W"
-                    }
-                    Text(
-                        "$gridText · Haus ${hub.marstek.houseLoadW} W · Heute PV ${String.format("%.1f", hub.marstek.dailyPvWh / 1000.0)} kWh",
-                        fontSize = 13.sp,
-                        color = Color(0xFFD1D5DB)
-                    )
-                } else {
-                    Text("Noch keine MarstekBeyond-Daten empfangen.", color = Color(0xFF9CA3AF))
-                }
-            }
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { bleManager.requestSourceAppRefresh(forceNetwork = true) },
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Apps abfragen")
-            }
-            Button(
-                onClick = {
-                    if (ble.isPaired) {
-                        bleManager.pushSnapshotToWatch(forceIfInactive = true)
-                    } else {
-                        Toast.makeText(context, "Bitte zuerst GT 2 Pro verbinden", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color.Black)
-            ) {
-                Text("An Uhr senden", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        OutlinedButton(
-            onClick = {
-                store.loadDemoData()
-                if (ble.isPaired) bleManager.pushSnapshotToWatch(forceIfInactive = true)
-                app.updateMirrorNotificationIfEnabled()
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Demo-Daten laden & Vorschau testen")
-        }
-
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Kombi-Benachrichtigung (Huawei Health)", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Schreibt Glukose + Marstek als Sammel-Notification, falls Huawei Health aktiv gekoppelt ist.",
-                        fontSize = 12.sp,
-                        color = Color(0xFF9CA3AF)
-                    )
-                }
-                Switch(
-                    checked = hub.mirrorNotificationEnabled,
-                    onCheckedChange = { enabled ->
-                        store.setMirrorNotificationEnabled(enabled)
-                        if (enabled) app.updateMirrorNotificationIfEnabled()
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WatchRoundPreviewCard(hub: HubState) {
+internal fun WatchRoundPreviewCard(hub: HubState) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -392,7 +382,7 @@ private fun WatchRoundPreviewCard(hub: HubState) {
 }
 
 @Composable
-private fun WatchTab(ble: BleUiState, bleManager: HuaweiBleManager) {
+internal fun WatchTab(ble: BleUiState, bleManager: HuaweiBleManager) {
     val context = LocalContext.current
     val requiredPermissions = remember {
         buildList {
@@ -560,7 +550,7 @@ private fun WatchTab(ble: BleUiState, bleManager: HuaweiBleManager) {
 }
 
 @Composable
-private fun InstallerTab(ble: BleUiState, bleManager: HuaweiBleManager) {
+internal fun InstallerTab(ble: BleUiState, bleManager: HuaweiBleManager) {
     val context = LocalContext.current
     val binPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -643,6 +633,79 @@ private fun InstallerTab(ble: BleUiState, bleManager: HuaweiBleManager) {
 
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Integrierte Watchface-Galerie", fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                if (ble.bundledWatchFaces.isEmpty()) {
+                    Text("Keine Watchface-Assets (.hwt) gefunden.", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                } else {
+                    ble.bundledWatchFaces.forEach { assetFile ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(assetFile.removeSuffix(".hwt"), fontWeight = FontWeight.SemiBold, color = Color(0xFFF9FAFB))
+                            Button(
+                                onClick = { bleManager.installBundledWatchFace(assetFile) },
+                                enabled = ble.isPaired && ble.uploadProgress == null
+                            ) {
+                                Text("Installieren", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Watchfaces auf der Uhr (0x27)", fontWeight = FontWeight.Bold)
+                    OutlinedButton(onClick = { bleManager.refreshInstalledWatchFaces() }, enabled = ble.isPaired) {
+                        Text("Neu laden", fontSize = 12.sp)
+                    }
+                }
+                if (ble.installedWatchFaces.isEmpty()) {
+                    Text("Noch keine Watchfaces von der Uhr geladen.", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                } else {
+                    ble.installedWatchFaces.forEach { face ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(face.displayTitle, fontWeight = FontWeight.SemiBold, color = Color(0xFFF9FAFB))
+                                val tags = buildList {
+                                    if (face.version.isNotEmpty()) add("v${face.version}")
+                                    if (face.isCurrent) add("Aktiv")
+                                    if (face.isFactory) add("System")
+                                }
+                                Text(tags.joinToString(" · "), fontSize = 11.sp, color = if (face.isCurrent) Color(0xFF34D399) else Color(0xFF9CA3AF))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (!face.isCurrent) {
+                                    OutlinedButton(onClick = { bleManager.activateWatchFaceOnWatch(face.fileName) }) {
+                                        Text("Aktivieren", fontSize = 11.sp)
+                                    }
+                                }
+                                if (!face.isFactory) {
+                                    IconButton(onClick = { bleManager.deleteWatchFaceOnWatch(face.fileName) }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Löschen", tint = Color(0xFFF87171))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -678,7 +741,7 @@ private fun InstallerTab(ble: BleUiState, bleManager: HuaweiBleManager) {
 }
 
 @Composable
-private fun LogTab(ble: BleUiState, bleManager: HuaweiBleManager) {
+internal fun LogTab(ble: BleUiState, bleManager: HuaweiBleManager) {
     val context = LocalContext.current
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -722,7 +785,7 @@ private fun LogTab(ble: BleUiState, bleManager: HuaweiBleManager) {
     }
 }
 
-private fun glucoseColor(alertLevel: Int): Color = when (alertLevel) {
+internal fun glucoseColor(alertLevel: Int): Color = when (alertLevel) {
     2 -> Color(0xFFF87171)
     1 -> Color(0xFFFBBF24)
     else -> Color(0xFF34D399)
@@ -734,10 +797,10 @@ private fun copyToClipboard(context: Context, label: String, text: String) {
     Toast.makeText(context, "$label kopiert", Toast.LENGTH_SHORT).show()
 }
 
-private fun readUriBytes(context: Context, uri: Uri): ByteArray? =
+internal fun readUriBytes(context: Context, uri: Uri): ByteArray? =
     runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
 
-private fun queryFileName(context: Context, uri: Uri): String? = runCatching {
+internal fun queryFileName(context: Context, uri: Uri): String? = runCatching {
     context.contentResolver.query(uri, null, null, null, null)?.use { c ->
         val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
         if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null

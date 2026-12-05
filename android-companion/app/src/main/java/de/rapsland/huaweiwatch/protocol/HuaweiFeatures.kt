@@ -16,6 +16,7 @@ object FileUpload {
 
     object FileType {
         const val WATCHFACE = 1
+        const val MUSIC = 2
         const val APP = 6
     }
 
@@ -154,15 +155,91 @@ object WatchApps {
 
 object WatchFaceService {
     const val SERVICE_ID = 0x27
+    const val PARAMS_COMMAND = 0x01
+    const val LIST_COMMAND = 0x02
     const val OPERATION_COMMAND = 0x03
     const val CONFIRM_COMMAND = 0x05
+    const val NAME_COMMAND = 0x06
 
-    fun confirmReply(fileName: String): HuaweiTLV =
-        HuaweiTLV().with(0x7F, intToBigEndian32(HuaweiPacket.RESULT_SUCCESS))
-            .with(0x01, fileName.toByteArray(Charsets.UTF_8))
+    const val OP_ACTIVATE = 1
+    const val OP_DELETE = 2
 
-    fun activate(fileName: String): HuaweiTLV =
-        HuaweiTLV().with(0x01, byteArrayOf(0x03)).with(0x04, fileName.toByteArray(Charsets.UTF_8))
+    data class InstalledFace(
+        val name: String,
+        val version: String,
+        val type: Int,
+        val title: String = ""
+    ) {
+        val isCurrent: Boolean get() = (type and 1) == 1
+        val isFactory: Boolean get() = ((type ushr 1) and 1) == 1
+        val fileName: String get() = if (version.isNotEmpty()) "${name}_$version" else name
+        val displayTitle: String get() = title.ifBlank { name }
+    }
+
+    fun splitFileName(fileName: String): Pair<String, String> {
+        val clean = fileName.removeSuffix(".hwt")
+        val parts = clean.split("_", limit = 2)
+        return parts[0] to (parts.getOrNull(1) ?: "")
+    }
+
+    fun listRequest(): HuaweiTLV =
+        HuaweiTLV().with(0x01).with(0x06, byteArrayOf(0x03))
+
+    fun parseList(tlv: HuaweiTLV): List<InstalledFace> {
+        val outer = tlv.value(0x81) ?: return emptyList()
+        val container = runCatching { HuaweiTLV.parse(outer) }.getOrNull() ?: return emptyList()
+        return container.items.filter { it.tag == 0x82 }.mapNotNull { item ->
+            val face = runCatching { HuaweiTLV.parse(item.value) }.getOrNull() ?: return@mapNotNull null
+            val name = face.value(0x03)?.toString(Charsets.UTF_8)?.trim('\u0000', ' ').orEmpty()
+            val version = face.value(0x04)?.toString(Charsets.UTF_8)?.trim('\u0000', ' ').orEmpty()
+            val type = face.intValue(0x05) ?: 0
+            if (name.isEmpty()) null else InstalledFace(name = name, version = version, type = type)
+        }
+    }
+
+    fun operation(fileName: String, op: Int): HuaweiTLV {
+        val (name, version) = splitFileName(fileName)
+        return HuaweiTLV()
+            .with(0x01, name.toByteArray(Charsets.UTF_8))
+            .with(0x02, version.toByteArray(Charsets.UTF_8))
+            .with(0x03, byteArrayOf(op.toByte()))
+    }
+
+    fun nameRequest(faces: List<InstalledFace>): HuaweiTLV {
+        var list = HuaweiTLV()
+        for (face in faces) {
+            val inner = HuaweiTLV().with(0x04, face.name.toByteArray(Charsets.UTF_8))
+            list = list.with(0x83, inner.serialize())
+        }
+        return HuaweiTLV().with(0x01, byteArrayOf(0x01)).with(0x82, list.serialize())
+    }
+
+    fun parseNames(tlv: HuaweiTLV): Map<String, String> {
+        val outer = tlv.value(0x82) ?: return emptyMap()
+        val container = runCatching { HuaweiTLV.parse(outer) }.getOrNull() ?: return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        for (item in container.items) {
+            if (item.tag != 0x83) continue
+            val face = runCatching { HuaweiTLV.parse(item.value) }.getOrNull() ?: continue
+            val id = face.value(0x04)?.toString(Charsets.UTF_8)?.trim('\u0000', ' ').orEmpty()
+            val title = face.value(0x05)?.toString(Charsets.UTF_8)?.trim('\u0000', ' ').orEmpty()
+            if (id.isNotEmpty() && title.isNotEmpty()) {
+                map[id] = title
+            }
+        }
+        return map
+    }
+
+    fun confirmReply(fileName: String): HuaweiTLV {
+        val (name, version) = splitFileName(fileName)
+        var tlv = HuaweiTLV().with(0x01, name.toByteArray(Charsets.UTF_8))
+        if (version.isNotEmpty()) {
+            tlv = tlv.with(0x02, version.toByteArray(Charsets.UTF_8))
+        }
+        return tlv.with(0x7F, intToBigEndian32(HuaweiPacket.RESULT_SUCCESS))
+    }
+
+    fun activate(fileName: String): HuaweiTLV = operation(fileName, OP_ACTIVATE)
 }
 
 object P2P {

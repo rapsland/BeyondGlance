@@ -1,0 +1,738 @@
+package de.rapsland.huaweiwatch.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Bloodtype
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import de.rapsland.huaweiwatch.ble.BleUiState
+import de.rapsland.huaweiwatch.ble.HuaweiBleManager
+import de.rapsland.huaweiwatch.data.HubState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+internal fun HealthHomeTab(
+    hub: HubState,
+    ble: BleUiState,
+    onOpen: (Screen) -> Unit
+) {
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+    val statusLine = buildString {
+        append(if (ble.isPaired) "GT 2 Pro verbunden" else "Nicht verbunden")
+        if (hub.health.updatedAtMs > 0L) {
+            append(" · Stand ${timeFmt.format(Date(hub.health.updatedAtMs))}")
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(statusLine, fontSize = 12.sp, color = Color(0xFF9CA3AF))
+
+        val distKm = String.format(Locale.GERMANY, "%.2f", hub.health.distanceMeters / 1000.0)
+        MetricCard(
+            title = "Aktivität",
+            value = if (hub.health.hasValue) "${hub.health.steps} Schritte" else "-- Schritte",
+            subtitle = if (hub.health.hasValue) "${hub.health.caloriesKcal} kcal · $distKm km" else "Tageswerte von Uhr laden",
+            accent = Color(0xFF34D399),
+            icon = Icons.AutoMirrored.Filled.DirectionsWalk,
+            onClick = { onOpen(Screen.ACTIVITY) }
+        )
+
+        val hrSubtitle = buildString {
+            if (hub.health.heartRateTimestampSec > 0L) {
+                append("Letzte Messung ${timeFmt.format(Date(hub.health.heartRateTimestampSec * 1000L))}")
+            } else {
+                append("Aktuelle Messung & Tagesverlauf")
+            }
+            if (hub.health.restingHrBpm > 0) {
+                append(" · Ruhepuls ${hub.health.restingHrBpm} bpm")
+            }
+        }
+        MetricCard(
+            title = "Herzfrequenz",
+            value = if (hub.health.heartRateBpm > 0) "${hub.health.heartRateBpm} bpm" else "-- bpm",
+            subtitle = hrSubtitle,
+            accent = Color(0xFFF87171),
+            icon = Icons.Default.Favorite,
+            onClick = { onOpen(Screen.HEART) }
+        )
+
+        val sleepValue = if (hub.health.sleepScore > 0) {
+            "${hub.health.formattedSleep()} · Score ${hub.health.sleepScore}"
+        } else {
+            hub.health.formattedSleep()
+        }
+        MetricCard(
+            title = "Schlaf",
+            value = sleepValue,
+            subtitle = if (hub.health.deepSleepMinutes > 0 || hub.health.shallowSleepMinutes > 0 || hub.health.awakeSleepMinutes > 0) {
+                val remPart = if (hub.health.remSleepMinutes > 0) " · REM ${hub.health.remSleepMinutes}m" else ""
+                "Tief ${hub.health.deepSleepMinutes}m · Leicht ${hub.health.shallowSleepMinutes}m$remPart · Wach ${hub.health.awakeSleepMinutes}m"
+            } else {
+                "Schlafphasen & 7-Tage-Verlauf"
+            },
+            accent = Color(0xFF818CF8),
+            icon = Icons.Default.Bedtime,
+            onClick = { onOpen(Screen.SLEEP) }
+        )
+
+        val spo2Value = if (hub.health.latestSpo2Pct > 0) "${hub.health.latestSpo2Pct}% SpO2" else "--% SpO2"
+        val spo2Subtitle = buildString {
+            if (hub.health.minSpo2Pct > 0) {
+                append("Min ${hub.health.minSpo2Pct}%")
+            } else {
+                append("Blutsauerstoff")
+            }
+            if (hub.health.skinTempC > 20f) {
+                append(" · Haut ${String.format(Locale.GERMANY, "%.1f°C", hub.health.skinTempC)}")
+            }
+        }
+        MetricCard(
+            title = "SpO2 & Hauttemperatur",
+            value = spo2Value,
+            subtitle = spo2Subtitle,
+            accent = Color(0xFF06B6D4),
+            icon = Icons.Default.MonitorHeart,
+            onClick = { onOpen(Screen.SPO2_TEMP) }
+        )
+
+        val stressValue = if (hub.health.latestStressScore > 0) {
+            "${hub.health.latestStressScore} · ${stressLabelDe(hub.health.latestStressScore)}"
+        } else {
+            "--"
+        }
+        val stressSub = if (hub.health.avgStressScore > 0) {
+            "Ø ${hub.health.avgStressScore} · Automatischer Stresstest (0x20)"
+        } else {
+            "Stressverlauf & Tagesdurchschnitt"
+        }
+        MetricCard(
+            title = "Stress",
+            value = stressValue,
+            subtitle = stressSub,
+            accent = Color(0xFFA855F7),
+            icon = Icons.Default.SelfImprovement,
+            onClick = { onOpen(Screen.STRESS) }
+        )
+
+        val libreValue = if (hub.libre.hasValue) "${hub.libre.mgDl} mg/dL ${hub.libre.trendSymbol}" else "-- mg/dL"
+        val libreSub = if (hub.libre.hasValue) {
+            val delta = hub.libre.deltaMgDl?.let { if (it >= 0) "+$it" else "$it" } ?: "--"
+            "${hub.libre.statusLabel()} ($delta) · ${hub.libre.formattedAgeDe()}"
+        } else {
+            "Noch keine LibreGlance-Daten"
+        }
+        MetricCard(
+            title = "Glukose (Libre)",
+            value = libreValue,
+            subtitle = libreSub,
+            accent = glucoseColor(hub.libre.alertLevel()),
+            icon = Icons.Default.Bloodtype,
+            onClick = { onOpen(Screen.LIBRE) }
+        )
+
+        val marstekValue = if (hub.marstek.hasValue) {
+            "${hub.marstek.socPercent.roundToInt().coerceIn(0, 100)}% SoC"
+        } else {
+            "--% SoC"
+        }
+        val marstekSub = if (hub.marstek.hasValue) {
+            "PV ${hub.marstek.pvPowerW} W · Out ${hub.marstek.outPowerW} W"
+        } else {
+            "Noch keine MarstekBeyond-Daten"
+        }
+        MetricCard(
+            title = "Energie (Marstek)",
+            value = marstekValue,
+            subtitle = marstekSub,
+            accent = Color(0xFF38BDF8),
+            icon = Icons.Default.Bolt,
+            onClick = { onOpen(Screen.MARSTEK) }
+        )
+
+        MetricCard(
+            title = "Wetter",
+            value = if (hub.weather.hasValue) "${hub.weather.city} · ${hub.weather.temperatureC}°C" else hub.weatherCity,
+            subtitle = if (hub.weather.hasValue) {
+                "Max ${hub.weather.highC}° / Min ${hub.weather.lowC}° · Open-Meteo"
+            } else {
+                "Tippen für Open-Meteo Wetter-Sync"
+            },
+            accent = Color(0xFFFBBF24),
+            icon = Icons.Default.WbSunny,
+            onClick = { onOpen(Screen.WEATHER) }
+        )
+    }
+}
+
+@Composable
+internal fun SleepDetailScreen(hub: HubState) {
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+    val latestWithWindow = hub.health.historyDays.firstOrNull { it.sleepStartSec > 0L && it.sleepEndSec > it.sleepStartSec }
+    val orderedDays = remember(hub.health.historyDays) { hub.health.historyDays.take(7).reversed() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Heutiger Schlaf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                Text(hub.health.formattedSleep(), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF9FAFB))
+                if (hub.health.sleepScore > 0 || hub.health.breathingScore > 0 || hub.health.sleepEfficiencyPct > 0) {
+                    val parts = buildList {
+                        if (hub.health.sleepScore > 0) add("Schlaf-Score: ${hub.health.sleepScore}/100")
+                        if (hub.health.breathingScore > 0) add("Atemqualität: ${hub.health.breathingScore}/100")
+                        if (hub.health.sleepEfficiencyPct > 0) add("Effizienz: ${hub.health.sleepEfficiencyPct}%")
+                    }
+                    Text(parts.joinToString(" · "), fontSize = 13.sp, color = Color(0xFFA7F3D0))
+                }
+                if (latestWithWindow != null) {
+                    val startStr = timeFmt.format(Date(latestWithWindow.sleepStartSec * 1000L))
+                    val endStr = timeFmt.format(Date(latestWithWindow.sleepEndSec * 1000L))
+                    Text("Schlafzeit: $startStr – $endStr", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                }
+                SleepStagesBar(
+                    deep = hub.health.deepSleepMinutes,
+                    light = hub.health.shallowSleepMinutes,
+                    rem = hub.health.remSleepMinutes,
+                    awake = hub.health.awakeSleepMinutes
+                )
+            }
+        }
+
+        if (hub.health.sleepSegments.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Schlafanalyse (Phasenverlauf)", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    SleepHypnogramChart(hub.health.sleepSegments)
+                }
+            }
+        }
+
+        val totalPhaseMin = (hub.health.deepSleepMinutes + hub.health.shallowSleepMinutes + hub.health.awakeSleepMinutes).coerceAtLeast(1)
+        if (hub.health.sleepMinutes > 0) {
+            val remPct = (hub.health.remSleepMinutes * 100) / totalPhaseMin
+            val deepPct = (hub.health.deepSleepMinutes * 100) / totalPhaseMin
+            val lightPct = ((hub.health.shallowSleepMinutes - hub.health.remSleepMinutes).coerceAtLeast(0) * 100) / totalPhaseMin
+            val awakePct = (hub.health.awakeSleepMinutes * 100) / totalPhaseMin
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Phasen-Analyse & Zielbereiche", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    Text("Tiefschlaf: $deepPct% (${hub.health.deepSleepMinutes}m · Ziel 15–25%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                    Text("Leichtschlaf: $lightPct% · REM: $remPct% (${hub.health.remSleepMinutes}m · Ziel 20–25%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                    Text("Wachphasen: $awakePct% (${hub.health.awakeSleepMinutes}m · Ziel <10%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                }
+            }
+        }
+
+        if (orderedDays.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("7-Tage-Schlafverlauf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    val maxMin = maxOf(600, orderedDays.maxOfOrNull { it.totalSleepMinutes } ?: 600)
+                    BarChart(
+                        values = orderedDays.map { it.totalSleepMinutes },
+                        labels = orderedDays.map { shortDateLabel(it.dateIso) },
+                        maxValue = maxMin,
+                        barColor = { Color(0xFF818CF8) },
+                        yTicks = listOf(240, 480, 600),
+                        yTickFormatter = { "${it / 60}h" }
+                    )
+                    hub.health.historyDays.take(7).forEach { day ->
+                        val rem = if (day.remSleepMinutes > 0) " · REM ${day.remSleepMinutes}m" else ""
+                        val score = if (day.sleepScore > 0) " · Score ${day.sleepScore}" else ""
+                        Text(
+                            "${day.dateIso}: ${day.formattedSleep()} (Tief ${day.deepSleepMinutes}m · Leicht ${day.lightSleepMinutes}m$rem · Wach ${day.awakeMinutes}m$score)",
+                            fontSize = 12.sp,
+                            color = Color(0xFFD1D5DB)
+                        )
+                    }
+                }
+            }
+        }
+
+        val noteText = if (!hub.health.isRemEstimated && hub.health.truSleepStateBytes > 0) {
+            "TruSleep Rohdaten via 0x2C (${hub.health.truSleepStateBytes} B) dekodiert."
+        } else {
+            "Hinweis: Schlafphasen (Tief/Leicht/Wach) direkt über 0x07/0x0D; REM, Schlaf-Score & Atemqualität physiologisch über TruSleepAnalyzer berechnet."
+        }
+        Text(
+            noteText,
+            fontSize = 12.sp,
+            color = Color(0xFF9CA3AF)
+        )
+    }
+}
+
+@Composable
+internal fun ActivityDetailScreen(
+    hub: HubState,
+    ble: BleUiState,
+    bleManager: HuaweiBleManager
+) {
+    val orderedDays = remember(hub.health.historyDays) { hub.health.historyDays.take(7).reversed() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Heute", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                val distKm = String.format(Locale.GERMANY, "%.2f", hub.health.distanceMeters / 1000.0)
+                Text("${hub.health.steps} Schritte", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFF34D399))
+                Text("${hub.health.caloriesKcal} kcal · $distKm km", fontSize = 14.sp, color = Color(0xFFD1D5DB))
+            }
+        }
+
+        if (orderedDays.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("7-Tage-Schritte", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                    val maxSteps = maxOf(10_000, orderedDays.maxOfOrNull { it.steps } ?: 10_000)
+                    BarChart(
+                        values = orderedDays.map { it.steps },
+                        labels = orderedDays.map { shortDateLabel(it.dateIso) },
+                        maxValue = maxSteps,
+                        barColor = { Color(0xFF34D399) },
+                        yTicks = listOf(5000, 10000)
+                    )
+                    hub.health.historyDays.take(7).forEach { day ->
+                        val dayKm = String.format(Locale.GERMANY, "%.1f", day.distanceMeters / 1000.0)
+                        Text(
+                            "${day.dateIso}: ${day.steps} Schritte · $dayKm km · ${day.caloriesKcal} kcal",
+                            fontSize = 12.sp,
+                            color = Color(0xFFD1D5DB)
+                        )
+                    }
+                }
+            }
+        }
+
+        Button(
+            onClick = { bleManager.refreshHealthFromWatch() },
+            enabled = ble.isPaired,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Von Uhr synchronisieren")
+        }
+    }
+}
+
+@Composable
+internal fun HeartRateDetailScreen(hub: HubState) {
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Aktuelle Herzfrequenz", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+                Text(
+                    if (hub.health.heartRateBpm > 0) "${hub.health.heartRateBpm} bpm" else "-- bpm",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF87171)
+                )
+                if (hub.health.heartRateTimestampSec > 0L) {
+                    Text(
+                        "Messzeitpunkt: ${timeFmt.format(Date(hub.health.heartRateTimestampSec * 1000L))}",
+                        fontSize = 13.sp,
+                        color = Color(0xFFD1D5DB)
+                    )
+                }
+                if (hub.health.restingHrBpm > 0) {
+                    Text(
+                        "Ruhepuls: ${hub.health.restingHrBpm} bpm",
+                        fontSize = 13.sp,
+                        color = Color(0xFFA7F3D0)
+                    )
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Tagesverlauf", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+                val hrDays = hub.health.historyDays.take(7).filter { it.avgHeartRateBpm > 0 || it.minHeartRateBpm > 0 || it.maxHeartRateBpm > 0 }
+                if (hrDays.isEmpty()) {
+                    Text("Noch keine Tageswerte zur Herzfrequenz vorhanden.", fontSize = 13.sp, color = Color(0xFF9CA3AF))
+                } else {
+                    hrDays.forEach { day ->
+                        val rest = if (day.restingHrBpm > 0) " · Ruhe ${day.restingHrBpm}" else ""
+                        Text(
+                            "${day.dateIso}: Ø ${day.avgHeartRateBpm} bpm · Min ${day.minHeartRateBpm} · Max ${day.maxHeartRateBpm}$rest",
+                            fontSize = 13.sp,
+                            color = Color(0xFFD1D5DB)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Spo2TempDetailScreen(
+    hub: HubState,
+    ble: BleUiState,
+    bleManager: HuaweiBleManager
+) {
+    val orderedDays = remember(hub.health.historyDays) { hub.health.historyDays.take(7).reversed() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Blutsauerstoff (SpO2)", color = Color(0xFF06B6D4), fontWeight = FontWeight.Bold)
+                Text(
+                    if (hub.health.latestSpo2Pct > 0) "${hub.health.latestSpo2Pct}%" else "--%",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF06B6D4)
+                )
+                if (hub.health.minSpo2Pct > 0) {
+                    Text("Minimum im Zeitraum: ${hub.health.minSpo2Pct}%", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                }
+                if (hub.health.skinTempC > 20f) {
+                    Text(
+                        "Hauttemperatur (GT 2 Pro): ${String.format(Locale.GERMANY, "%.1f °C", hub.health.skinTempC)}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFFBBF24)
+                    )
+                }
+                if (hub.health.latestSpo2Pct <= 0) {
+                    Text(
+                        "Noch keine SpO2-Werte empfangen. Aktiviere Auto-SpO2 (Geräte → Gesundheitsüberwachung) oder starte eine manuelle SpO2-Messung auf der Uhr.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF9CA3AF)
+                    )
+                }
+            }
+        }
+
+        val spo2Days = orderedDays.filter { it.avgSpo2Pct > 0 }
+        if (spo2Days.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("7-Tage-SpO2-Verlauf", color = Color(0xFF06B6D4), fontWeight = FontWeight.Bold)
+                    BarChart(
+                        values = spo2Days.map { it.avgSpo2Pct },
+                        labels = spo2Days.map { shortDateLabel(it.dateIso) },
+                        maxValue = 100,
+                        barColor = { v -> if (v < 92) Color(0xFFF87171) else Color(0xFF06B6D4) },
+                        yTicks = listOf(85, 90, 95, 100),
+                        yTickFormatter = { "$it%" }
+                    )
+                    hub.health.historyDays.take(7).filter { it.avgSpo2Pct > 0 || it.skinTempC > 20f }.forEach { day ->
+                        val tempPart = if (day.skinTempC > 20f) " · Haut ${String.format(Locale.GERMANY, "%.1f°C", day.skinTempC)}" else ""
+                        Text(
+                            "${day.dateIso}: Ø ${day.avgSpo2Pct}% (Min ${day.minSpo2Pct}%)$tempPart",
+                            fontSize = 12.sp,
+                            color = Color(0xFFD1D5DB)
+                        )
+                    }
+                }
+            }
+        }
+
+        Button(
+            onClick = { bleManager.refreshHealthFromWatch() },
+            enabled = ble.isPaired,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Von Uhr synchronisieren")
+        }
+    }
+}
+
+@Composable
+internal fun StressDetailScreen(
+    hub: HubState,
+    ble: BleUiState,
+    bleManager: HuaweiBleManager
+) {
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+    val recentPoints = remember(hub.health.stressPoints) { hub.health.stressPoints.takeLast(12) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Stressniveau (0x20)", color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
+                Text(
+                    if (hub.health.latestStressScore > 0) "${hub.health.latestStressScore} · ${stressLabelDe(hub.health.latestStressScore)}" else "--",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFA855F7)
+                )
+                if (hub.health.avgStressScore > 0) {
+                    Text(
+                        "Durchschnitt: ${hub.health.avgStressScore} (${stressLabelDe(hub.health.avgStressScore)})",
+                        fontSize = 13.sp,
+                        color = Color(0xFFD1D5DB)
+                    )
+                }
+                Text(
+                    "Skala: 1–29 Entspannt · 30–59 Normal · 60–79 Mittel · 80–99 Hoch",
+                    fontSize = 11.sp,
+                    color = Color(0xFF9CA3AF)
+                )
+                if (hub.health.latestStressScore <= 0) {
+                    Text(
+                        "Noch keine Stressdaten auf der Uhr vorhanden. Auto-Stress (0x20/0x06) ist aktiv — erste Werte erscheinen nach etwas Tragezeit oder einem Stresstest auf der Uhr.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF9CA3AF)
+                    )
+                }
+            }
+        }
+
+        if (recentPoints.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Aktuelle Messpunkte", color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
+                    BarChart(
+                        values = recentPoints.map { it.score },
+                        labels = recentPoints.mapIndexed { idx, p ->
+                            if (idx == 0 || idx == recentPoints.lastIndex || recentPoints.size <= 6) {
+                                timeFmt.format(Date(p.timestampSec * 1000L))
+                            } else ""
+                        },
+                        maxValue = 100,
+                        barColor = { v ->
+                            when {
+                                v >= 80 -> Color(0xFFF87171)
+                                v >= 60 -> Color(0xFFFBBF24)
+                                v >= 30 -> Color(0xFFA855F7)
+                                else -> Color(0xFF34D399)
+                            }
+                        },
+                        yTicks = listOf(30, 60, 80)
+                    )
+                }
+            }
+        }
+
+        val stressDays = hub.health.historyDays.take(7).filter { it.avgStress > 0 }
+        if (stressDays.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Tagesdurchschnitt", color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
+                    stressDays.forEach { day ->
+                        Text(
+                            "${day.dateIso}: Ø ${day.avgStress} (${stressLabelDe(day.avgStress)})",
+                            fontSize = 13.sp,
+                            color = Color(0xFFD1D5DB)
+                        )
+                    }
+                }
+            }
+        }
+
+        Button(
+            onClick = { bleManager.refreshHealthFromWatch() },
+            enabled = ble.isPaired,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Von Uhr synchronisieren")
+        }
+    }
+}
+
+private fun stressLabelDe(score: Int): String = when {
+    score <= 0 -> "--"
+    score < 30 -> "Entspannt"
+    score < 60 -> "Normal"
+    score < 80 -> "Mittel"
+    else -> "Hoch"
+}
+
+@Composable
+internal fun LibreDetailScreen(
+    hub: HubState,
+    bleManager: HuaweiBleManager
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("LibreGlance", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                if (hub.libre.hasValue) {
+                    val delta = hub.libre.deltaMgDl?.let { if (it >= 0) "+$it" else "$it" } ?: "--"
+                    Text(
+                        "${hub.libre.mgDl} mg/dL ${hub.libre.trendSymbol}",
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = glucoseColor(hub.libre.alertLevel())
+                    )
+                    Text(
+                        "Delta $delta · ${hub.libre.formattedAgeDe()} · ${hub.libre.statusLabel()}",
+                        fontSize = 13.sp,
+                        color = Color(0xFFD1D5DB)
+                    )
+                } else {
+                    Text("Noch keine LibreGlance-Daten empfangen.", fontSize = 13.sp, color = Color(0xFF9CA3AF))
+                }
+                Text("Zielbereich ${hub.libre.lowMgDl}–${hub.libre.highMgDl} mg/dL", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+            }
+        }
+
+        if (hub.libre.bars.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Verlauf (mg/dL)", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    BarChart(
+                        values = hub.libre.bars,
+                        labels = emptyList(),
+                        maxValue = maxOf(250, hub.libre.bars.maxOrNull() ?: 250),
+                        barColor = { v ->
+                            when {
+                                v <= hub.libre.veryLowMgDl || v >= hub.libre.veryHighMgDl -> Color(0xFFF87171)
+                                v in hub.libre.lowMgDl..hub.libre.highMgDl -> Color(0xFF34D399)
+                                else -> Color(0xFFFBBF24)
+                            }
+                        },
+                        yTicks = listOf(50, 100, 150, 200)
+                    )
+                }
+            }
+        }
+
+        Button(
+            onClick = { bleManager.requestSourceAppRefresh(forceNetwork = true) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Apps abfragen")
+        }
+    }
+}
+
+@Composable
+internal fun MarstekDetailScreen(
+    hub: HubState,
+    bleManager: HuaweiBleManager
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(hub.marstek.deviceName.ifBlank { "MarstekBeyond" }, color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                if (hub.marstek.hasValue) {
+                    val socInt = hub.marstek.socPercent.roundToInt().coerceIn(0, 100)
+                    Text("$socInt% SoC", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color(0xFF34D399))
+                    Text(
+                        "PV ${hub.marstek.pvPowerW} W (PV1 ${hub.marstek.pv1PowerW} W · PV2 ${hub.marstek.pv2PowerW} W)",
+                        fontSize = 13.sp,
+                        color = Color(0xFFD1D5DB)
+                    )
+                    Text("Ausgang ${hub.marstek.outPowerW} W", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                    val gridText = if (hub.marstek.smartMeterConnected) {
+                        if (hub.marstek.gridPowerW < 0) "Einspeisung ${-hub.marstek.gridPowerW} W" else "Netzbezug +${hub.marstek.gridPowerW} W"
+                    } else {
+                        "Akku Netto ${if (hub.marstek.netBatteryW >= 0) "+" else ""}${hub.marstek.netBatteryW} W"
+                    }
+                    Text(
+                        "$gridText · Haus ${hub.marstek.houseLoadW} W",
+                        fontSize = 13.sp,
+                        color = Color(0xFFD1D5DB)
+                    )
+                    Text(
+                        "Heute PV ${String.format(Locale.GERMANY, "%.1f", hub.marstek.dailyPvWh / 1000.0)} kWh",
+                        fontSize = 13.sp,
+                        color = Color(0xFFA7F3D0)
+                    )
+                    val statusParts = listOf(hub.marstek.statusLabel, hub.marstek.modeLabel).filter { it.isNotBlank() }
+                    if (statusParts.isNotEmpty()) {
+                        Text(statusParts.joinToString(" · "), fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                    }
+                } else {
+                    Text("Noch keine MarstekBeyond-Daten empfangen.", fontSize = 13.sp, color = Color(0xFF9CA3AF))
+                }
+            }
+        }
+
+        if (hub.marstek.socBars.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("SoC-Verlauf (%)", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                    BarChart(
+                        values = hub.marstek.socBars,
+                        labels = emptyList(),
+                        maxValue = 100,
+                        barColor = { Color(0xFF38BDF8) },
+                        yTicks = listOf(25, 50, 75),
+                        yTickFormatter = { "$it%" }
+                    )
+                }
+            }
+        }
+
+        Button(
+            onClick = { bleManager.requestSourceAppRefresh(forceNetwork = true) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Apps abfragen")
+        }
+    }
+}

@@ -36,7 +36,7 @@ Huawei sperrt beim offiziellen `com.huawei.hms:wearengine` Android-SDK den P2P-D
   - `setup_signing.py` – Erzeugt lokalen ECC-P256 Keystore (`.p12`) und CSR (`.csr`)
   - `build_watch_app.py` – Kompiliert (`ace-loader`), packt (`restool` + `haptobin`), signiert (`hap-sign-tool`) und kopiert das fertige `.bin` direkt in `android-companion/app/src/main/assets/`
   - `check_watch_bin.py` – Prüft das `.bin` vorab auf alle OpenHarmony-Installer-Regeln
-- `android-companion/` – Native Android Jetpack Compose App (`de.rapsland.huaweiwatch`, `v1.0.0`)
+- `android-companion/` – Native Android Jetpack Compose App (`de.rapsland.huaweiwatch`, `v1.7.0`) mit direkter LinkLayer-Bridge für BeyondGlance (`0x34`), WhatsApp & Benachrichtigungen inkl. Schnellantworten (`0x02`), Wetter inkl. GPS (`0x0F`), Zeit/DND/Gesten (`0x01`), Health/SpO2/Hauttemp./TruSleep (`0x07`/`0x2C`), Stress (`0x20`), Trainings (`0x17`), Wecker (`0x08`), Kontakte (`0x03`), Gerät suchen (`0x0B`), Musik (`0x25`/`0x28`) und Watchface-Manager (`0x27`) — Analyse belegt in [REA_HUAWEI_HEALTH_ANALYSIS.md](./REA_HUAWEI_HEALTH_ANALYSIS.md). Die Navigation folgt dem Huawei-Health-Aufbau (*Gesundheit* / *Training* / *Geräte* / *Ich*) ohne Konto und ohne Werbung.
 
 ---
 
@@ -78,8 +78,8 @@ Baue oder installiere die drei Debug-APKs:
 ---
 
 ## Wechsel zwischen Live-App & Huawei Health
-- **Live-Watch-App-Modus:** *BeyondGlance Watch* hält die BLE-Verbindung. Öffnest du *BeyondGlance* auf der GT 2 Pro, werden Blutzucker (`mg/dL`, Trend, Delta, 3h-Balken) und Marstek (`SoC %`, `PV W`, `Out/Netz W`) sofort per P2P aktualisiert.
-- **Huawei Health Modus:** Im Tab **GT 2 Pro** auf **„Für Huawei Health freigeben“** tippen und danach Huawei Health öffnen. Aktivierst du im Tab **Übersicht** den Schalter **„Kombi-Benachrichtigung (Huawei Health)“**, zeigt dir die GT 2 Pro weiterhin beide Werte gemeinsam als kompakte Push-Karte über Huawei Health an.
+- **Standalone-Companion-Modus (Standard ab v1.7.0):** *BeyondGlance Watch* hält die BLE-Verbindung mit automatischem Reconnect, sendet Uhrzeit (`0x01/0x05`), GPS-/Stadt-Wetter (`0x0F/0x01` + 7-Tage-Vorhersage `0x0F/0x08` via Open-Meteo), leitet WhatsApp, SMS, Signal, Telegram & E-Mails über den `WatchNotificationListenerService` (`0x02/0x01` + `0x02/0x06`, inkl. Quick-Reply) weiter und synchronisiert Schritte, Puls/Ruhepuls, SpO2, Hauttemperatur, Stress (`0x20`), Trainings (`0x17`), TruSleep (`0x07`/`0x2C`), Wecker (`0x08`), Kontakte (`0x03`), DND/Gesten, Gerät-Suchen (`0x0B`), Musik (`0x25`/`0x28`) und Watchfaces (`0x27`). Öffnest du *BeyondGlance* auf der GT 2 Pro, fordert die Watch-App sofort per `sync` frische Glukose- und Marstek-Werte an.
+- **Huawei Health Modus:** Im Tab **GT 2 Pro** auf **„Für Huawei Health freigeben“** tippen (pausiert Auto-Reconnect sauber) und danach Huawei Health öffnen (z. B. für Firmware-Updates oder Cloud-Backup). Aktivierst du im Tab **Übersicht** den Schalter **„Kombi-Benachrichtigung (Huawei Health)“**, zeigt dir die GT 2 Pro weiterhin beide Werte gemeinsam als kompakte Push-Karte über Huawei Health an.
 
 ---
 

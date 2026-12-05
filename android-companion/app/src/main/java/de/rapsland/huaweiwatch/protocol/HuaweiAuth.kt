@@ -469,8 +469,47 @@ object PhoneInfo {
 object WatchNotification {
     const val SERVICE_ID = 0x02
     const val COMMAND_ID = 0x01
+    const val DELETE_COMMAND_ID = 0x06
 
-    fun request(id: Int, title: String, sender: String, text: String, appId: String?): HuaweiTLV {
+    const val TYPE_SMS = 2
+    const val TYPE_WECHAT = 3
+    const val TYPE_QQ = 11
+    const val TYPE_CALENDAR = 14
+    const val TYPE_EMAIL = 15
+    const val TYPE_OTHER_APP = 127
+
+    fun resolveMsgType(packageName: String?): Int {
+        val pkg = packageName?.trim().orEmpty()
+        if (pkg.isEmpty()) return TYPE_OTHER_APP
+        return when (pkg) {
+            "com.google.android.apps.messaging",
+            "com.android.mms",
+            "com.samsung.android.messaging" -> TYPE_SMS
+            "com.tencent.mm" -> TYPE_WECHAT
+            "com.tencent.mobileqq" -> TYPE_QQ
+            "com.android.calendar",
+            "com.google.android.calendar",
+            "com.samsung.android.calendar",
+            "com.huawei.calendar" -> TYPE_CALENDAR
+            "com.huawei.email",
+            "com.hihonor.email",
+            "com.android.email",
+            "com.netease.mobimail",
+            "com.google.android.gm",
+            "com.microsoft.office.outlook" -> TYPE_EMAIL
+            else -> TYPE_OTHER_APP
+        }
+    }
+
+    fun request(
+        id: Int,
+        title: String,
+        sender: String,
+        text: String,
+        appId: String?,
+        vibrate: Boolean = true,
+        timestampSec: Int = (System.currentTimeMillis() / 1000L).toInt()
+    ): HuaweiTLV {
         val elements = listOf(0x03 to title, 0x02 to sender, 0x01 to text).map { (type, value) ->
             var el = HuaweiTLV().with(0x0E, byteArrayOf(type.toByte())).with(0x0F, byteArrayOf(0x02))
             if (value.isNotEmpty()) el = el.with(0x10, value.toByteArray(Charsets.UTF_8))
@@ -479,16 +518,25 @@ object WatchNotification {
         var listTlv = HuaweiTLV()
         for (el in elements) listTlv = listTlv.with(0x8D, el)
 
+        val msgType = resolveMsgType(appId)
         var tlv = HuaweiTLV()
-            .with(0x01, intToBigEndian16(id))
-            .with(0x02, byteArrayOf(if (appId == null) 0x02 else 0x7F))
-            .with(0x03, byteArrayOf(0x01))
+            .with(0x01, intToBigEndian16(id and 0xFFFF))
+            .with(0x02, byteArrayOf(msgType.toByte()))
+            .with(0x03, byteArrayOf(if (vibrate) 0x01 else 0x00))
             .with(0x84, HuaweiTLV().with(0x8C, listTlv.serialize()).serialize())
 
-        if (appId != null) {
+        if (!appId.isNullOrBlank()) {
             tlv = tlv.with(0x11, appId.take(127).toByteArray(Charsets.UTF_8))
-                .with(0x15, intToBigEndian32((System.currentTimeMillis() / 1000L).toInt()))
         }
+        if (vibrate) {
+            tlv = tlv.with(0x13, byteArrayOf(0x00, 0x0F))
+        }
+        tlv = tlv.with(0x15, intToBigEndian32(timestampSec))
         return tlv
     }
+
+    fun delete(id: Int, msgType: Int): HuaweiTLV =
+        HuaweiTLV()
+            .with(0x01, byteArrayOf(msgType.toByte()))
+            .with(0x02, intToBigEndian16(id and 0xFFFF))
 }

@@ -194,10 +194,17 @@ class HuaweiPacket(
     val commandId: Int,
     val body: ByteArray
 ) {
+    private val envelopeTlv: HuaweiTLV? =
+        if (body.size >= 6 && body[0] == 0x7C.toByte() && body[1] == 0x01.toByte() && body[2] == 0x01.toByte()) {
+            runCatching { HuaweiTLV.parse(body) }.getOrNull()
+        } else {
+            null
+        }
+
     val tlv: HuaweiTLV? = if (isNonTlvCommand(serviceId, commandId)) {
-        null
+        envelopeTlv
     } else {
-        runCatching { HuaweiTLV.parse(body) }.getOrNull()
+        envelopeTlv ?: runCatching { HuaweiTLV.parse(body) }.getOrNull()
     }
 
     val isEncrypted: Boolean

@@ -5,7 +5,7 @@ export default {
     onShow() {
         this.timer = setTimeout(function () {
             router.replace({ uri: 'pages/main/main' });
-        }, 400);
+        }, 150);
     },
     onDestroy() {
         if (this.timer) {

@@ -18,8 +18,15 @@ import android.content.Intent
 import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
+import de.rapsland.huaweiwatch.data.DailyHealthRecord
+import de.rapsland.huaweiwatch.data.FavoriteContact
+import de.rapsland.huaweiwatch.data.HealthSummarySnapshot
 import de.rapsland.huaweiwatch.data.HubStore
 import de.rapsland.huaweiwatch.data.SecurePrefs
+import de.rapsland.huaweiwatch.data.SleepSegmentSnapshot
+import de.rapsland.huaweiwatch.data.StressPointSnapshot
+import de.rapsland.huaweiwatch.data.WatchAlarmItem
+import de.rapsland.huaweiwatch.data.WorkoutSummaryRecord
 import de.rapsland.huaweiwatch.protocol.FileUpload
 import de.rapsland.huaweiwatch.protocol.HuaweiPacketParser
 import de.rapsland.huaweiwatch.protocol.HuaweiUUID
@@ -29,9 +36,18 @@ import de.rapsland.huaweiwatch.protocol.PairingMethod
 import de.rapsland.huaweiwatch.protocol.PairingStage
 import de.rapsland.huaweiwatch.protocol.ParseResult
 import de.rapsland.huaweiwatch.protocol.ParsedWatchBin
+import de.rapsland.huaweiwatch.protocol.TruSleepAnalyzer
+import de.rapsland.huaweiwatch.protocol.WatchAlarms
 import de.rapsland.huaweiwatch.protocol.WatchApps
 import de.rapsland.huaweiwatch.protocol.WatchBinParser
+import de.rapsland.huaweiwatch.protocol.WatchContacts
 import de.rapsland.huaweiwatch.protocol.WatchFaceService
+import de.rapsland.huaweiwatch.protocol.WatchHealth
+import de.rapsland.huaweiwatch.protocol.WatchMusic
+import de.rapsland.huaweiwatch.protocol.WatchWorkouts
+import de.rapsland.huaweiwatch.service.PhoneRinger
+import de.rapsland.huaweiwatch.service.WatchNotificationListenerService
+import de.rapsland.huaweiwatch.service.WeatherProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +66,8 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 data class DiscoveredWatch(
     val name: String,
@@ -84,6 +102,13 @@ data class BleUiState(
     val installStatusText: String = "",
     val bundledApp: ParsedWatchBin? = null,
     val selectedApp: ParsedWatchBin? = null,
+    val installedWatchFaces: List<WatchFaceService.InstalledFace> = emptyList(),
+    val bundledWatchFaces: List<String> = emptyList(),
+    val musicStorage: WatchMusic.MusicStorage? = null,
+    val activeMediaTitle: String = "",
+    val activeMediaArtist: String = "",
+    val activeMediaPlaying: Boolean = false,
+    val musicUploadCount: Int = 0,
     val devices: List<DiscoveredWatch> = emptyList(),
     val logs: List<LogLine> = emptyList()
 )
@@ -99,6 +124,7 @@ class HuaweiBleManager(
     private val p2pMutex = Mutex()
     private var presenceJob: Job? = null
     private var periodicRefreshJob: Job? = null
+    private var reconnectJob: Job? = null
     private val parser = HuaweiPacketParser()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.GERMANY)
 
@@ -119,8 +145,11 @@ class HuaweiBleManager(
     private var lastWatchAppContactMs = 0L
     @Volatile private var autoConnectPending = false
     @Volatile private var autoConnectTargetAddress: String? = null
+    @Volatile private var manualReleaseForHuaweiHealth = false
 
     private val knownFingerprints = mutableMapOf<String, String>()
+    private val uploadedMusicMeta = ConcurrentHashMap<String, Pair<String, String>>()
+    @Volatile private var lastUploadedMusicMeta: Pair<String, String>? = null
 
     val session: HuaweiSession = HuaweiSession(
         securePrefs = securePrefs,
@@ -153,7 +182,23 @@ class HuaweiBleManager(
         session.onAppMessage = { sourcePkg, data ->
             handleWatchP2pMessage(sourcePkg, data)
         }
+        session.onWeatherRequested = {
+            refreshAndPushWeather()
+        }
+        session.onFindPhoneRequest = { start ->
+            if (start) startPhoneRinging() else stopPhoneRinging()
+        }
+        session.onMusicControl = { ctrl ->
+            handleMusicControlFromWatch(ctrl)
+        }
+        session.onMusicUploadInfoRequested = { req ->
+            handleMusicUploadInfoReq(req)
+        }
+        session.onWatchFaceConfirmed = { _ ->
+            refreshInstalledWatchFaces()
+        }
         loadBundledWatchApp()
+        loadBundledWatchFaces()
         refreshBondedDevices()
     }
 
@@ -171,6 +216,16 @@ class HuaweiBleManager(
                 )
                 appendLog(LogKind.INFO, "Gebündelte Watch-App geladen: ${parsed.appName} (${parsed.packageName})")
             }
+        }
+    }
+
+    fun loadBundledWatchFaces() {
+        runCatching {
+            val faces = context.assets.list("watchfaces")
+                .orEmpty()
+                .filter { it.endsWith(".hwt", ignoreCase = true) }
+                .sorted()
+            _uiState.value = _uiState.value.copy(bundledWatchFaces = faces)
         }
     }
 
@@ -255,6 +310,8 @@ class HuaweiBleManager(
     }
 
     fun autoConnectFirstHuaweiWatch(targetAddress: String? = null) {
+        manualReleaseForHuaweiHealth = false
+        reconnectJob?.cancel()
         if (_uiState.value.isPaired || _uiState.value.isConnecting) {
             appendLog(LogKind.INFO, "Verbindung läuft bereits oder ist aktiv")
             return
@@ -302,6 +359,8 @@ class HuaweiBleManager(
     }
 
     fun connectAndPair(watch: DiscoveredWatch) {
+        manualReleaseForHuaweiHealth = false
+        reconnectJob?.cancel()
         stopScan()
         disconnectInternal(keepKeys = true)
         _uiState.value = _uiState.value.copy(
@@ -363,6 +422,9 @@ class HuaweiBleManager(
                     } finally {
                         if (rfcommSocket === socket) {
                             disconnectInternal(keepKeys = true)
+                            if (!manualReleaseForHuaweiHealth) {
+                                scheduleAutoReconnect()
+                            }
                         }
                     }
                 }
@@ -374,6 +436,7 @@ class HuaweiBleManager(
     }
 
     fun connectLastWatchIfPossible() {
+        if (manualReleaseForHuaweiHealth) return
         val addr = hubStore.state.value.lastWatchAddress
         if (addr.isBlank() || _uiState.value.isPaired || _uiState.value.isConnecting) return
         val dev = runCatching { adapter?.getRemoteDevice(addr) }.getOrNull() ?: return
@@ -382,17 +445,43 @@ class HuaweiBleManager(
     }
 
     fun disconnectAndReleaseForHuaweiHealth() {
+        manualReleaseForHuaweiHealth = true
+        reconnectJob?.cancel()
         appendLog(LogKind.INFO, "Verbindung getrennt — Uhr ist für Huawei Health freigegeben")
         disconnectInternal(keepKeys = true)
     }
 
     fun forgetPairing() {
+        manualReleaseForHuaweiHealth = true
+        reconnectJob?.cancel()
         val addr = _uiState.value.connectedAddress ?: hubStore.state.value.lastWatchAddress
         if (addr.isNotBlank()) {
             session.forgetWatch(addr)
         }
         disconnectInternal(keepKeys = true)
         appendLog(LogKind.INFO, "Gespeicherte Pairing-Schlüssel gelöscht")
+    }
+
+    private fun scheduleAutoReconnect() {
+        if (manualReleaseForHuaweiHealth) return
+        val targetAddr = hubStore.state.value.lastWatchAddress
+        if (targetAddr.isBlank()) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            val delays = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+            var attempt = 0
+            while (isActive && !manualReleaseForHuaweiHealth && !session.isPaired && !_uiState.value.isConnecting) {
+                val waitMs = delays[minOf(attempt, delays.lastIndex)]
+                appendLog(LogKind.INFO, "Auto-Reconnect in ${waitMs / 1000}s…")
+                delay(waitMs)
+                if (!isActive || manualReleaseForHuaweiHealth || session.isPaired || _uiState.value.isConnecting) break
+                val dev = runCatching { adapter?.getRemoteDevice(targetAddr) }.getOrNull() ?: break
+                val name = runCatching { dev.name }.getOrNull() ?: hubStore.state.value.lastWatchName.ifBlank { targetAddr }
+                connectAndPair(DiscoveredWatch(name, targetAddr, null, dev.bondState == BluetoothDevice.BOND_BONDED, dev))
+                attempt++
+                break
+            }
+        }
     }
 
     private fun disconnectInternal(keepKeys: Boolean) {
@@ -435,6 +524,9 @@ class HuaweiBleManager(
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     appendLog(LogKind.ERROR, "GATT getrennt (Status $status)")
                     disconnectInternal(keepKeys = true)
+                    if (!manualReleaseForHuaweiHealth) {
+                        scheduleAutoReconnect()
+                    }
                 }
             }
 
@@ -582,8 +674,17 @@ class HuaweiBleManager(
                 appPlatformText = platform,
                 installedApps = apps
             )
-            // Send an initial P2P snapshot right away if the watch app is open
-            pushSnapshotToWatch(forceIfInactive = true)
+            // Sync time, health, weather, watchfaces, and switches
+            runCatching { session.syncTime() }
+            runCatching { session.consultWeatherCapabilities() }
+            refreshHealthFromWatchInternal()
+            refreshAndPushWeatherInternal()
+            refreshInstalledWatchFacesInternal()
+            pushActiveMediaToWatchInternal()
+            scope.launch { applyHealthSensorSwitchesInternal() }
+            if (hubStore.state.value.watchPushIntervalSeconds > 0) {
+                pushSnapshotToWatch(forceIfInactive = true)
+            }
             startWatchAppPresenceLoop()
             startPeriodicSourceRefreshLoop()
         } catch (e: Exception) {
@@ -680,13 +781,28 @@ class HuaweiBleManager(
         val text = data.toString(Charsets.UTF_8)
         appendLog(LogKind.RECEIVED, "⌚ P2P von $sourcePkg: $text")
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
-        val type = json.optString("t")
-        if (type == "sync" || type == "hello") {
-            val force = json.optInt("f", 0) == 1
-            scope.launch {
-                pushSnapshotToWatch(destinationPkg = sourcePkg, forceIfInactive = true)
+        when (json.optString("t")) {
+            "sync", "hello" -> {
+                val force = json.optInt("f", 0) == 1
+                scope.launch {
+                    pushSnapshotToWatch(destinationPkg = sourcePkg, forceIfInactive = true)
+                }
+                requestSourceAppRefresh(forceNetwork = force)
             }
-            requestSourceAppRefresh(forceNetwork = force)
+            "reply" -> {
+                val idx = json.optInt("idx", 0)
+                val replies = hubStore.state.value.quickReplies
+                val msg = replies.getOrNull(idx) ?: replies.firstOrNull().orEmpty()
+                if (msg.isNotBlank()) {
+                    val target = WatchNotificationListenerService.sendQuickReply(context, msg, targetIndex = 0)
+                    if (target != null) {
+                        appendLog(LogKind.SUCCESS, "Schnellantwort gesendet (#${idx + 1})")
+                    } else {
+                        appendLog(LogKind.ERROR, "Keine antwortbare Nachricht im Cache")
+                    }
+                }
+            }
+            "findPhone" -> startPhoneRinging()
         }
     }
 
@@ -708,12 +824,18 @@ class HuaweiBleManager(
         periodicRefreshJob?.cancel()
         periodicRefreshJob = scope.launch {
             requestSourceAppRefresh(forceNetwork = false)
+            var cycle = 0
             while (session.isPaired) {
                 delay(15L * 60L * 1000L)
                 if (!session.isPaired) break
+                cycle++
                 requestSourceAppRefresh(forceNetwork = true)
+                refreshHealthFromWatchInternal()
+                if (cycle % 4 == 0) {
+                    refreshAndPushWeatherInternal()
+                }
                 delay(8_000L)
-                if (session.isPaired) {
+                if (session.isPaired && hubStore.state.value.watchPushIntervalSeconds > 0) {
                     pushSnapshotToWatch(forceIfInactive = false)
                 }
             }
@@ -726,8 +848,27 @@ class HuaweiBleManager(
             var wasOpen = false
             var lastPushMs = 0L
             while (session.isPaired) {
-                delay(3_000L)
+                val intervalSec = hubStore.state.value.watchPushIntervalSeconds
+                if (intervalSec <= 0) {
+                    wasOpen = false
+                    delay(5_000L)
+                    continue
+                }
+                val intervalMs = intervalSec * 1000L
+                var elapsedMs = 0L
+                while (session.isPaired && elapsedMs < intervalMs) {
+                    val currentInterval = hubStore.state.value.watchPushIntervalSeconds
+                    if (currentInterval <= 0 || currentInterval != intervalSec) break
+                    val step = minOf(5_000L, intervalMs - elapsedMs)
+                    delay(step)
+                    elapsedMs += step
+                }
                 if (!session.isPaired) break
+                val activeIntervalSec = hubStore.state.value.watchPushIntervalSeconds
+                if (activeIntervalSec <= 0) {
+                    wasOpen = false
+                    continue
+                }
                 val destinationPkg = _uiState.value.selectedApp?.packageName
                     ?: _uiState.value.bundledApp?.packageName
                     ?: WatchBinParser.DEFAULT_WATCH_PACKAGE
@@ -757,7 +898,7 @@ class HuaweiBleManager(
                         lastPushMs = now
                         requestSourceAppRefresh(forceNetwork = false)
                         pushSnapshotToWatch(destinationPkg = destinationPkg, forceIfInactive = false)
-                    } else if (now - lastPushMs >= 15_000L) {
+                    } else if (now - lastPushMs >= activeIntervalSec * 1000L) {
                         lastPushMs = now
                         pushSnapshotToWatch(destinationPkg = destinationPkg, forceIfInactive = false)
                     }
@@ -811,6 +952,679 @@ class HuaweiBleManager(
                 }
             }
         }
+    }
+
+    fun forwardPhoneNotification(
+        packageName: String,
+        title: String,
+        sender: String,
+        text: String,
+        timestampSec: Int,
+        onSent: (watchId: Int, msgType: Int) -> Unit = { _, _ -> }
+    ) {
+        if (!session.isPaired) return
+        scope.launch {
+            val (id, msgType) = session.sendWatchNotification(
+                title = title,
+                text = text,
+                appId = packageName,
+                sender = sender,
+                vibrate = true,
+                timestampSec = timestampSec
+            )
+            hubStore.incrementNotificationsForwarded()
+            appendLog(LogKind.SENT, "Benachrichtigung weitergeleitet: $packageName (#$id)")
+            onSent(id, msgType)
+        }
+    }
+
+    fun dismissPhoneNotification(watchId: Int, msgType: Int) {
+        if (!session.isPaired) return
+        scope.launch {
+            session.dismissWatchNotification(watchId, msgType)
+        }
+    }
+
+    fun sendTestWhatsAppNotification() {
+        if (!session.isPaired) {
+            appendLog(LogKind.ERROR, "Nicht verbunden — Test-Nachricht nicht gesendet")
+            return
+        }
+        forwardPhoneNotification(
+            packageName = "com.whatsapp",
+            title = "BeyondGlance Test",
+            sender = "WhatsApp",
+            text = "WhatsApp-Benachrichtigungen über BeyondGlance Watch sind aktiv.",
+            timestampSec = (System.currentTimeMillis() / 1000L).toInt()
+        )
+    }
+
+    fun refreshAndPushWeather() {
+        scope.launch {
+            refreshAndPushWeatherInternal()
+        }
+    }
+
+    private suspend fun refreshAndPushWeatherInternal() {
+        val state = hubStore.state.value
+        if (!state.weatherEnabled) return
+        runCatching {
+            val result = if (state.weatherUseGps) {
+                val coords = WeatherProvider.resolveDeviceLocation(context)
+                if (coords != null) {
+                    hubStore.updateWeatherCoords(coords.first, coords.second)
+                    WeatherProvider.fetchForCoordinates(context, coords.first, coords.second)
+                } else if (state.weatherLat != 0.0 || state.weatherLon != 0.0) {
+                    WeatherProvider.fetchForCoordinates(context, state.weatherLat, state.weatherLon)
+                } else {
+                    WeatherProvider.fetchForCity(state.weatherCity)
+                }
+            } else {
+                WeatherProvider.fetchForCity(state.weatherCity)
+            }
+            hubStore.updateWeather(result.snapshot)
+            if (session.isPaired) {
+                val ok = session.pushWeather(result.current, result.forecast, result.hourly)
+                if (ok) {
+                    appendLog(
+                        LogKind.SUCCESS,
+                        "Wetter an Uhr gesendet: ${result.snapshot.city} ${result.snapshot.temperatureC}°C (${result.hourly.size}h / ${result.forecast.size} Tage)"
+                    )
+                }
+            }
+        }.onFailure { err ->
+            appendLog(LogKind.ERROR, "Wetter-Sync fehlgeschlagen: ${err.message}")
+        }
+    }
+
+    fun refreshHealthFromWatch() {
+        if (!session.isPaired) return
+        scope.launch {
+            refreshHealthFromWatchInternal()
+        }
+    }
+
+    private suspend fun refreshHealthFromWatchInternal() {
+        if (!session.isPaired) return
+        val state = hubStore.state.value
+        val health = session.fetchTodayHealth()
+        val detailed = runCatching { session.fetchHistoricalHealthDetailed(days = 7) }.getOrNull()
+        val history = detailed?.daily.orEmpty()
+        val stressReadings = runCatching { session.fetchStressHistory(days = 7) }.getOrDefault(emptyList())
+        val workouts0x17 = runCatching { session.fetchWorkouts(days = 14) }.getOrDefault(emptyList())
+        val stateBin = if (state.coreSleepEnabled) {
+            runCatching { session.pullTruSleepStateBin(days = 3) }.getOrDefault(ByteArray(0))
+        } else {
+            ByteArray(0)
+        }
+        val stateSessions = TruSleepAnalyzer.parseStateBinSessions(stateBin)
+        val stateByDate = stateSessions.associateBy { it.wakeDateIso }
+
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val stressByDate = stressReadings.groupBy { r ->
+            dayFmt.format(Date(r.timestampSec * 1000L))
+        }
+
+        val records = history.map { d ->
+            val dayStress = stressByDate[d.dateIso].orEmpty()
+            val avgDayStress = if (dayStress.isNotEmpty()) dayStress.map { it.score }.average().toInt() else 0
+            val binSession = stateByDate[d.dateIso]
+            val effTotalSleep = maxOf(d.totalSleepMinutes, binSession?.totalSleepMinutes ?: 0)
+            val effDeep = if (d.deepSleepMinutes > 0) d.deepSleepMinutes else (binSession?.deepMinutes ?: 0)
+            val effLight = if (d.deepSleepMinutes > 0 && d.lightSleepMinutes > 0) {
+                d.lightSleepMinutes
+            } else if (binSession != null && binSession.totalSleepMinutes >= d.totalSleepMinutes) {
+                (effTotalSleep - effDeep - binSession.remMinutes).coerceAtLeast(0)
+            } else {
+                d.lightSleepMinutes
+            }
+            val effAwake = if (d.awakeMinutes > 0) d.awakeMinutes else (binSession?.awakeMinutes ?: 0)
+            val sleepInfo = TruSleepAnalyzer.analyze(
+                deepMin = effDeep,
+                lightMin = effLight,
+                awakeMin = effAwake,
+                minSpo2Pct = d.minSpo2Pct
+            )
+            val effRem = binSession?.remMinutes ?: sleepInfo.remMinutes
+            val inBed = effTotalSleep + effAwake
+            val effPct = if (d.sleepEfficiencyPct > 0) d.sleepEfficiencyPct else if (inBed > 0) ((effTotalSleep * 100.0) / inBed).toInt().coerceIn(0, 100) else 0
+            DailyHealthRecord(
+                dateIso = d.dateIso,
+                dayStartSec = d.dayStartSec,
+                steps = d.steps,
+                caloriesKcal = d.caloriesKcal,
+                distanceMeters = d.distanceMeters,
+                avgHeartRateBpm = d.avgHeartRateBpm,
+                minHeartRateBpm = d.minHeartRateBpm,
+                maxHeartRateBpm = d.maxHeartRateBpm,
+                restingHrBpm = d.restingHeartRateBpm,
+                avgSpo2Pct = d.avgSpo2Pct,
+                minSpo2Pct = d.minSpo2Pct,
+                skinTempC = d.skinTempC,
+                avgStress = avgDayStress,
+                deepSleepMinutes = effDeep,
+                lightSleepMinutes = effLight,
+                remSleepMinutes = effRem,
+                awakeMinutes = effAwake,
+                totalSleepMinutes = effTotalSleep,
+                sleepEfficiencyPct = effPct,
+                sleepScore = sleepInfo.sleepScore,
+                sleepStartSec = if (d.sleepStartSec > 0L) d.sleepStartSec else (binSession?.startTimeSec ?: 0L),
+                sleepEndSec = if (d.sleepEndSec > 0L) d.sleepEndSec else (binSession?.endTimeSec ?: 0L)
+            )
+        }
+
+        val fallbackWorkouts = WatchWorkouts.fromStatusSegments(detailed?.statusSegments.orEmpty())
+            .filter { fb -> workouts0x17.none { abs(it.startTimeSec - fb.startTimeSec) <= 180L } }
+        val mergedWorkouts = (workouts0x17 + fallbackWorkouts)
+            .sortedByDescending { it.startTimeSec }
+            .map { w ->
+                WorkoutSummaryRecord(
+                    recordId = w.recordId,
+                    workoutType = w.workoutType,
+                    typeNameDe = w.typeNameDe,
+                    startTimeSec = w.startTimeSec,
+                    endTimeSec = w.endTimeSec,
+                    durationSec = w.durationSec,
+                    distanceMeters = w.distanceMeters,
+                    caloriesKcal = w.caloriesKcal,
+                    steps = w.steps,
+                    hrMin = w.hrMin,
+                    hrMax = w.hrMax,
+                    source = w.source
+                )
+            }
+        if (mergedWorkouts.isNotEmpty()) {
+            hubStore.updateWorkouts(mergedWorkouts)
+        }
+
+        val latestStateSession = stateSessions.firstOrNull()
+        val latestDayWithSleep = records.firstOrNull { it.totalSleepMinutes > 0 }
+        if (health != null || records.isNotEmpty() || stressReadings.isNotEmpty() || latestStateSession != null) {
+            val todayTotalSleep = maxOf(
+                health?.sleepMinutes ?: 0,
+                latestDayWithSleep?.totalSleepMinutes ?: 0,
+                latestStateSession?.totalSleepMinutes ?: 0
+            )
+            val todayDeepSleep = when {
+                (health?.deepSleepMinutes ?: 0) > 0 -> health!!.deepSleepMinutes
+                (latestDayWithSleep?.deepSleepMinutes ?: 0) > 0 -> latestDayWithSleep!!.deepSleepMinutes
+                else -> latestStateSession?.deepMinutes ?: 0
+            }
+            val todayLightSleep = when {
+                (health?.deepSleepMinutes ?: 0) > 0 && (health?.shallowSleepMinutes ?: 0) > 0 -> health!!.shallowSleepMinutes
+                (latestDayWithSleep?.lightSleepMinutes ?: 0) > 0 && (latestDayWithSleep?.totalSleepMinutes ?: 0) >= todayTotalSleep -> latestDayWithSleep!!.lightSleepMinutes
+                latestStateSession != null -> (todayTotalSleep - todayDeepSleep - latestStateSession.remMinutes).coerceAtLeast(0)
+                else -> health?.shallowSleepMinutes ?: 0
+            }
+            val todayAwakeSleep = if ((latestDayWithSleep?.awakeMinutes ?: 0) > 0) latestDayWithSleep!!.awakeMinutes else (latestStateSession?.awakeMinutes ?: 0)
+            val todayEfficiency = if ((latestDayWithSleep?.sleepEfficiencyPct ?: 0) > 0) {
+                latestDayWithSleep!!.sleepEfficiencyPct
+            } else {
+                val inBed = todayTotalSleep + todayAwakeSleep
+                if (inBed > 0) ((todayTotalSleep * 100.0) / inBed).toInt().coerceIn(0, 100) else 0
+            }
+            val todaySteps = if ((health?.steps ?: 0) > 0) health!!.steps else (records.firstOrNull { it.steps > 0 }?.steps ?: 0)
+            val todayCal = if ((health?.caloriesKcal ?: 0) > 0) health!!.caloriesKcal else (records.firstOrNull { it.caloriesKcal > 0 }?.caloriesKcal ?: 0)
+            val todayDist = if ((health?.distanceMeters ?: 0) > 0) health!!.distanceMeters else (records.firstOrNull { it.distanceMeters > 0 }?.distanceMeters ?: 0)
+            val latestSampleHr = detailed?.samples
+                ?.filter { it.type == WatchHealth.SAMPLE_HEART_RATE && it.value in 25..240 }
+                ?.maxByOrNull { it.timestampSec }
+            val todayHr = when {
+                (health?.heartRateBpm ?: 0) > 0 -> health!!.heartRateBpm
+                latestSampleHr != null -> latestSampleHr.value
+                else -> records.firstOrNull { it.avgHeartRateBpm > 0 }?.avgHeartRateBpm ?: 0
+            }
+            val todayHrTs = when {
+                (health?.heartRateTimestampSec ?: 0L) > 0L -> health!!.heartRateTimestampSec
+                latestSampleHr != null -> latestSampleHr.timestampSec
+                else -> 0L
+            }
+            val todayRestingHr = if ((health?.restingHeartRateBpm ?: 0) > 0) health!!.restingHeartRateBpm else (records.firstOrNull { it.restingHrBpm > 0 }?.restingHrBpm ?: 0)
+            val latestSampleSpo2 = detailed?.samples
+                ?.filter { it.type == WatchHealth.SAMPLE_SPO2 && it.value in 70..100 }
+                ?.maxByOrNull { it.timestampSec }
+            val todaySpo2 = when {
+                (health?.latestSpo2Pct ?: 0) > 0 -> health!!.latestSpo2Pct
+                latestSampleSpo2 != null -> latestSampleSpo2.value
+                else -> records.firstOrNull { it.avgSpo2Pct > 0 }?.avgSpo2Pct ?: 0
+            }
+            val todayMinSpo2 = if ((health?.minSpo2Pct ?: 0) > 0) health!!.minSpo2Pct else (records.firstOrNull { it.minSpo2Pct > 0 }?.minSpo2Pct ?: 0)
+            val todaySkinTemp = if ((health?.skinTempC ?: 0f) > 20f) health!!.skinTempC else (records.firstOrNull { it.skinTempC > 20f }?.skinTempC ?: 0f)
+
+            val sleepAnalysis = TruSleepAnalyzer.analyze(
+                deepMin = todayDeepSleep,
+                lightMin = todayLightSleep,
+                awakeMin = todayAwakeSleep,
+                minSpo2Pct = todayMinSpo2,
+                stateBin = stateBin
+            )
+
+            val statusSleepSegs = detailed?.statusSegments.orEmpty()
+                .filter { seg ->
+                    val inWindow = latestDayWithSleep != null &&
+                        latestDayWithSleep.sleepEndSec > 0L &&
+                        seg.startTimeSec in (latestDayWithSleep.sleepStartSec - 300L)..(latestDayWithSleep.sleepEndSec + 300L)
+                    inWindow && (seg.type == WatchHealth.STATUS_DEEP_SLEEP || seg.type == WatchHealth.STATUS_LIGHT_SLEEP || seg.type == WatchHealth.STATUS_AWAKE_OR_STAND)
+                }
+                .sortedBy { it.startTimeSec }
+                .map { seg ->
+                    val stage = when (seg.type) {
+                        WatchHealth.STATUS_DEEP_SLEEP -> 4
+                        WatchHealth.STATUS_LIGHT_SLEEP -> 3
+                        else -> 1
+                    }
+                    SleepSegmentSnapshot(seg.startTimeSec, seg.endTimeSec, stage)
+                }
+            val sleepSegs = if (statusSleepSegs.isNotEmpty()) {
+                statusSleepSegs
+            } else {
+                synthesizeHypnogram(
+                    deepMin = todayDeepSleep,
+                    lightMin = todayLightSleep,
+                    remMin = latestStateSession?.remMinutes ?: sleepAnalysis.remMinutes,
+                    awakeMin = todayAwakeSleep,
+                    endSec = latestStateSession?.endTimeSec ?: ((System.currentTimeMillis() / 1000L) - 3600L)
+                )
+            }
+
+            val latestStress = stressReadings.lastOrNull()?.score ?: 0
+            val avgStress = if (stressReadings.isNotEmpty()) stressReadings.map { it.score }.average().toInt() else 0
+            val stressSnapshots = stressReadings.takeLast(48).map { s ->
+                StressPointSnapshot(timestampSec = s.timestampSec, score = s.score, testType = s.testType)
+            }
+
+            hubStore.updateHealth(
+                HealthSummarySnapshot(
+                    steps = todaySteps,
+                    caloriesKcal = todayCal,
+                    distanceMeters = todayDist,
+                    sleepMinutes = todayTotalSleep,
+                    shallowSleepMinutes = todayLightSleep,
+                    deepSleepMinutes = todayDeepSleep,
+                    remSleepMinutes = latestStateSession?.remMinutes ?: sleepAnalysis.remMinutes,
+                    awakeSleepMinutes = todayAwakeSleep,
+                    sleepEfficiencyPct = todayEfficiency,
+                    sleepScore = sleepAnalysis.sleepScore,
+                    breathingScore = sleepAnalysis.breathingScore,
+                    isRemEstimated = sleepAnalysis.isRemEstimated,
+                    heartRateBpm = todayHr,
+                    heartRateTimestampSec = todayHrTs,
+                    restingHrBpm = todayRestingHr,
+                    latestSpo2Pct = todaySpo2,
+                    minSpo2Pct = todayMinSpo2,
+                    skinTempC = todaySkinTemp,
+                    latestStressScore = latestStress,
+                    avgStressScore = avgStress,
+                    stressPoints = stressSnapshots,
+                    truSleepStateBytes = stateBin.size,
+                    truSleepDataBytes = 0,
+                    sleepSegments = sleepSegs,
+                    historyDays = records,
+                    updatedAtMs = health?.updatedAtMs ?: System.currentTimeMillis()
+                )
+            )
+            appendLog(
+                LogKind.SUCCESS,
+                "Health-Sync: $todaySteps Schritte, Puls $todayHr bpm, SpO2 ${todaySpo2}%, Stress $latestStress, Schlaf ${todayTotalSleep}m (Score ${sleepAnalysis.sleepScore}), ${records.size} Tage, ${mergedWorkouts.size} Trainings"
+            )
+        }
+    }
+
+    private fun synthesizeHypnogram(
+        deepMin: Int,
+        lightMin: Int,
+        remMin: Int,
+        awakeMin: Int,
+        endSec: Long
+    ): List<SleepSegmentSnapshot> {
+        val totalMin = deepMin + lightMin + awakeMin
+        if (totalMin <= 0) return emptyList()
+        val pureLight = (lightMin - remMin).coerceAtLeast(0)
+        // Build 4 sleep cycles proportional to measured stage durations
+        val startSec = endSec - totalMin * 60L
+        val cycles = 4
+        val out = mutableListOf<SleepSegmentSnapshot>()
+        var cursor = startSec
+        for (c in 0 until cycles) {
+            val l1 = (pureLight / (cycles * 2)).coerceAtLeast(if (pureLight > 0) 1 else 0)
+            val d = (deepMin / cycles).coerceAtLeast(if (c < 2 && deepMin > 0) 1 else 0)
+            val l2 = (pureLight / (cycles * 2)).coerceAtLeast(0)
+            val r = (remMin / cycles).coerceAtLeast(if (c > 0 && remMin > 0) 1 else 0)
+            val w = if (c == 2 && awakeMin > 0) awakeMin else 0
+            listOf(3 to l1, 4 to d, 3 to l2, 2 to r, 1 to w).forEach { (stage, mins) ->
+                if (mins > 0) {
+                    val segEnd = cursor + mins * 60L
+                    out.add(SleepSegmentSnapshot(cursor, segEnd, stage))
+                    cursor = segEnd
+                }
+            }
+        }
+        return out
+    }
+
+    fun syncWatchTimeNow() {
+        if (!session.isPaired) return
+        scope.launch {
+            val ok = session.syncTime()
+            appendLog(if (ok) LogKind.SUCCESS else LogKind.ERROR, "Uhrzeit-Sync: ${if (ok) "OK" else "Fehlgeschlagen"}")
+        }
+    }
+
+    fun applyHealthSensorSwitches() {
+        if (!session.isPaired) return
+        scope.launch {
+            applyHealthSensorSwitchesInternal()
+        }
+    }
+
+    private suspend fun applyHealthSensorSwitchesInternal() {
+        if (!session.isPaired) return
+        val state = hubStore.state.value
+        session.setCoreSleepEnabled(state.coreSleepEnabled)
+        session.setContinuousHrEnabled(state.continuousHrEnabled)
+        session.setSpo2AutoEnabled(state.spo2AutoEnabled)
+        session.setStressAutoEnabled(state.stressAutoEnabled)
+        session.sendDndConfig(
+            enabled = state.dndEnabled,
+            allDay = state.dndAllDay,
+            startHour = state.dndStartHour,
+            startMin = state.dndStartMin,
+            endHour = state.dndEndHour,
+            endMin = state.dndEndMin
+        )
+        session.setRaiseToWakeEnabled(state.raiseToWakeEnabled)
+        session.setSedentaryReminderEnabled(state.sedentaryReminderEnabled)
+        session.setBtLostAlertEnabled(state.btLostRemindEnabled)
+        if (state.alarms.isNotEmpty()) {
+            session.sendAlarms(
+                state.alarms.map {
+                    WatchAlarms.AlarmEntry(
+                        hour = it.hour,
+                        minute = it.minute,
+                        repeatMask = it.repeatMask,
+                        name = it.label,
+                        enabled = it.enabled
+                    )
+                }
+            )
+        }
+        if (state.contacts.isNotEmpty()) {
+            session.sendContacts(
+                state.contacts.map {
+                    WatchContacts.ContactEntry(name = it.name, phoneNumber = it.phoneNumber, tag = it.tag)
+                }
+            )
+        }
+    }
+
+    fun findWatch(start: Boolean) {
+        if (!session.isPaired) {
+            appendLog(LogKind.ERROR, "Bitte zuerst mit der Watch verbinden")
+            return
+        }
+        scope.launch {
+            val ok = session.sendFindWatch(start)
+            if (!ok) {
+                appendLog(LogKind.ERROR, "Uhr-Suchen-Befehl nicht bestätigt")
+            }
+        }
+    }
+
+    private fun startPhoneRinging() {
+        hubStore.setPhoneRinging(true)
+        PhoneRinger.startFindPhoneRing(context) {
+            hubStore.setPhoneRinging(false)
+        }
+    }
+
+    fun stopPhoneRinging() {
+        PhoneRinger.stopFindPhoneRing()
+        hubStore.setPhoneRinging(false)
+    }
+
+    fun syncAlarmsNow(items: List<WatchAlarmItem>) {
+        hubStore.updateAlarms(items)
+        if (!session.isPaired) return
+        scope.launch {
+            val ok = session.sendAlarms(
+                items.map {
+                    WatchAlarms.AlarmEntry(
+                        hour = it.hour,
+                        minute = it.minute,
+                        repeatMask = it.repeatMask,
+                        name = it.label,
+                        enabled = it.enabled
+                    )
+                }
+            )
+            appendLog(
+                if (ok) LogKind.SUCCESS else LogKind.ERROR,
+                if (ok) "Wecker an Watch gesendet (${items.size})" else "Wecker-Sync fehlgeschlagen"
+            )
+        }
+    }
+
+    fun syncContactsNow(items: List<FavoriteContact>) {
+        hubStore.updateContacts(items)
+        if (!session.isPaired) return
+        scope.launch {
+            val ok = session.sendContacts(
+                items.map {
+                    WatchContacts.ContactEntry(name = it.name, phoneNumber = it.phoneNumber, tag = it.tag)
+                }
+            )
+            appendLog(
+                if (ok) LogKind.SUCCESS else LogKind.ERROR,
+                if (ok) "Kontakte an Watch gesendet (${items.size})" else "Kontakt-Sync fehlgeschlagen"
+            )
+        }
+    }
+
+    fun applyDndNow(
+        enabled: Boolean,
+        allDay: Boolean,
+        startHour: Int,
+        startMin: Int,
+        endHour: Int,
+        endMin: Int,
+        syncFromPhone: Boolean
+    ) {
+        hubStore.updateDndSettings(enabled, allDay, startHour, startMin, endHour, endMin, syncFromPhone)
+        if (!session.isPaired) return
+        scope.launch {
+            session.sendDndConfig(enabled, allDay, startHour, startMin, endHour, endMin)
+        }
+    }
+
+    fun applyDndFromSystem(dndActive: Boolean) {
+        val st = hubStore.state.value
+        if (!st.dndSyncFromPhone) return
+        hubStore.updateDndSettings(
+            enabled = dndActive,
+            allDay = if (dndActive) true else st.dndAllDay,
+            startHour = st.dndStartHour,
+            startMin = st.dndStartMin,
+            endHour = st.dndEndHour,
+            endMin = st.dndEndMin,
+            syncFromPhone = true
+        )
+        if (!session.isPaired) return
+        scope.launch {
+            session.sendDndConfig(
+                enabled = dndActive,
+                allDay = if (dndActive) true else st.dndAllDay,
+                startHour = st.dndStartHour,
+                startMin = st.dndStartMin,
+                endHour = st.dndEndHour,
+                endMin = st.dndEndMin
+            )
+        }
+    }
+
+    fun applyDndSettings() {
+        if (!session.isPaired) return
+        val st = hubStore.state.value
+        scope.launch {
+            session.sendDndConfig(st.dndEnabled, st.dndAllDay, st.dndStartHour, st.dndStartMin, st.dndEndHour, st.dndEndMin)
+        }
+    }
+
+    fun applyDeviceGestureAndAlertsNow() {
+        if (!session.isPaired) return
+        val st = hubStore.state.value
+        scope.launch {
+            session.setRaiseToWakeEnabled(st.raiseToWakeEnabled)
+            session.setSedentaryReminderEnabled(st.sedentaryReminderEnabled)
+            session.setBtLostAlertEnabled(st.btLostRemindEnabled)
+        }
+    }
+
+    fun refreshInstalledWatchFaces() {
+        if (!session.isPaired) return
+        scope.launch {
+            refreshInstalledWatchFacesInternal()
+        }
+    }
+
+    private suspend fun refreshInstalledWatchFacesInternal() {
+        if (!session.isPaired) return
+        val list = runCatching { session.listWatchFaces() }.getOrDefault(emptyList())
+        _uiState.value = _uiState.value.copy(installedWatchFaces = list)
+        if (list.isNotEmpty()) {
+            appendLog(LogKind.INFO, "Watchfaces auf Uhr: ${list.size}")
+        }
+    }
+
+    fun installBundledWatchFace(assetFileName: String) {
+        runCatching {
+            val bytes = context.assets.open("watchfaces/$assetFileName").use { it.readBytes() }
+            installWatchFace(bytes, assetFileName)
+        }.onFailure { err ->
+            appendLog(LogKind.ERROR, "Watchface-Asset $assetFileName konnte nicht geladen werden: ${err.message}")
+        }
+    }
+
+    fun activateWatchFaceOnWatch(fileName: String) {
+        if (!session.isPaired) return
+        scope.launch {
+            val ok = session.activateWatchFace(fileName)
+            appendLog(if (ok) LogKind.SUCCESS else LogKind.ERROR, "Watchface aktiviert ($fileName): ${if (ok) "OK" else "Fehler"}")
+            refreshInstalledWatchFacesInternal()
+        }
+    }
+
+    fun deleteWatchFaceOnWatch(fileName: String) {
+        if (!session.isPaired) return
+        scope.launch {
+            val ok = session.deleteWatchFace(fileName)
+            appendLog(if (ok) LogKind.SUCCESS else LogKind.ERROR, "Watchface gelöscht ($fileName): ${if (ok) "OK" else "Fehler"}")
+            refreshInstalledWatchFacesInternal()
+        }
+    }
+
+    fun refreshMusicStorageAndState() {
+        val info = PhoneRinger.readActiveMediaInfo(context)
+        _uiState.value = _uiState.value.copy(
+            activeMediaTitle = info.title,
+            activeMediaArtist = info.artist,
+            activeMediaPlaying = info.playing
+        )
+        if (!session.isPaired) return
+        scope.launch {
+            val storage = session.queryMusicStorage()
+            if (storage != null) {
+                _uiState.value = _uiState.value.copy(musicStorage = storage)
+            }
+            pushActiveMediaToWatchInternal()
+        }
+    }
+
+    fun pushActiveMediaToWatch() {
+        if (!session.isPaired) return
+        scope.launch {
+            pushActiveMediaToWatchInternal()
+        }
+    }
+
+    private suspend fun pushActiveMediaToWatchInternal() {
+        val info = PhoneRinger.readActiveMediaInfo(context)
+        _uiState.value = _uiState.value.copy(
+            activeMediaTitle = info.title,
+            activeMediaArtist = info.artist,
+            activeMediaPlaying = info.playing
+        )
+        if (session.isPaired) {
+            session.sendMusicInfo(
+                artist = info.artist,
+                title = info.title,
+                playing = info.playing,
+                volume = info.volume,
+                maxVolume = info.maxVolume
+            )
+        }
+    }
+
+    private fun handleMusicControlFromWatch(ctrl: WatchMusic.ControlEvent) {
+        PhoneRinger.dispatchWatchMediaAction(context, ctrl.button, ctrl.volume)
+        scope.launch {
+            delay(250L)
+            pushActiveMediaToWatchInternal()
+        }
+    }
+
+    private fun handleMusicUploadInfoReq(req: WatchMusic.UploadInfoRequest) {
+        val meta = uploadedMusicMeta[req.fileName]
+            ?: lastUploadedMusicMeta
+            ?: (req.fileName.substringBeforeLast('.').ifBlank { "Titel ${req.index}" } to "")
+        scope.launch {
+            session.replyMusicUploadInfo(req.index, meta.first, meta.second)
+        }
+    }
+
+    fun uploadMusicTrack(bytes: ByteArray, fileName: String) {
+        if (!session.isPaired) {
+            appendLog(LogKind.ERROR, "Bitte zuerst mit der Watch verbinden")
+            return
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext !in WatchMusic.SUPPORTED_FORMATS) {
+            appendLog(LogKind.ERROR, "Format .$ext nicht unterstützt (erlaubt: MP3/WAV/AAC/M4A/FLAC/OPUS)")
+            return
+        }
+        val meta = PhoneRinger.extractAudioMetadata(context, bytes, fileName)
+        uploadedMusicMeta[fileName] = meta
+        lastUploadedMusicMeta = meta
+        scope.launch {
+            _uiState.value = _uiState.value.copy(uploadProgress = 0.0, installStatusText = "Übertrage Musik: ${meta.first}…")
+            try {
+                session.uploadMusicFile(
+                    data = bytes,
+                    fileName = fileName,
+                    progress = { p -> _uiState.value = _uiState.value.copy(uploadProgress = p) }
+                )
+                _uiState.value = _uiState.value.copy(
+                    uploadProgress = null,
+                    installStatusText = "Musik übertragen: ${meta.first}",
+                    musicUploadCount = _uiState.value.musicUploadCount + 1
+                )
+                refreshMusicStorageAndState()
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(uploadProgress = null, installStatusText = "Musik-Fehler: ${e.message}")
+                appendLog(LogKind.ERROR, "Musik-Upload fehlgeschlagen: ${e.message}")
+            }
+        }
+    }
+
+    fun refreshWorkoutsNow() {
+        if (!session.isPaired) return
+        scope.launch {
+            refreshHealthFromWatchInternal()
+        }
+    }
+
+    fun testQuickReply(replyText: String): String? {
+        return WatchNotificationListenerService.sendQuickReply(context, replyText, targetIndex = 0)
     }
 
     fun clearLogs() {

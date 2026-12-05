@@ -119,17 +119,20 @@ function applyBars(vm, bars, low, high) {
         srcIdx = (bars && bars.length > 5) ? (i * 2 + 1) : i;
         val = (bars && srcIdx < bars.length) ? parseInt(bars[srcIdx], 10) : 0;
         if (!val || val <= 0) {
-            h = 12;
+            h = 8;
             col = 0x374151;
         } else {
             clamped = val;
-            if (clamped < 50) {
-                clamped = 50;
+            if (clamped < 20) {
+                clamped = 20;
             }
-            if (clamped > 250) {
-                clamped = 250;
+            if (clamped > 200) {
+                clamped = 200;
             }
-            h = Math.round(((clamped - 50) / 200) * 86) + 12;
+            h = Math.round((clamped / 200) * 120);
+            if (h < 8) {
+                h = 8;
+            }
             if (val < low || val > high) {
                 col = 0xFBBF24;
             } else {
@@ -187,8 +190,11 @@ export default {
         bridge.start(function (problem) {
             if (problem) {
                 that.syncText = problem;
-            } else if (that.syncText === 'Verbinde...') {
-                that.syncText = 'Auto-Push aktiv';
+            } else {
+                if (that.syncText === 'Verbinde...') {
+                    that.syncText = 'Auto-Push aktiv';
+                }
+                that.sendSync(0);
             }
         });
     },

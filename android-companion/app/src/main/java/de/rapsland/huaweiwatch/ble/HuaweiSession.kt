@@ -20,9 +20,19 @@ import de.rapsland.huaweiwatch.protocol.PhoneInfo
 import de.rapsland.huaweiwatch.protocol.PinCode
 import de.rapsland.huaweiwatch.protocol.ProductInfo
 import de.rapsland.huaweiwatch.protocol.SecurityNegotiation
+import de.rapsland.huaweiwatch.protocol.WatchAlarms
 import de.rapsland.huaweiwatch.protocol.WatchApps
+import de.rapsland.huaweiwatch.protocol.WatchCommonFileTransfer
+import de.rapsland.huaweiwatch.protocol.WatchContacts
+import de.rapsland.huaweiwatch.protocol.WatchDeviceSettings
 import de.rapsland.huaweiwatch.protocol.WatchFaceService
+import de.rapsland.huaweiwatch.protocol.WatchHealth
+import de.rapsland.huaweiwatch.protocol.WatchMusic
 import de.rapsland.huaweiwatch.protocol.WatchNotification
+import de.rapsland.huaweiwatch.protocol.WatchStress
+import de.rapsland.huaweiwatch.protocol.WatchTimeSync
+import de.rapsland.huaweiwatch.protocol.WatchWeather
+import de.rapsland.huaweiwatch.protocol.WatchWorkouts
 import de.rapsland.huaweiwatch.protocol.hexToBytesOrNull
 import de.rapsland.huaweiwatch.protocol.toHexCompact
 import kotlinx.coroutines.CompletableDeferred
@@ -30,7 +40,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -65,7 +78,7 @@ class HuaweiSession(
     private val waiters = CopyOnWriteArrayList<Waiter>()
     private val p2pWaiters = ConcurrentHashMap<Int, CompletableDeferred<P2P.Message>>()
     private val p2pSequence = AtomicInteger(1)
-    private var notificationId = 1
+    private val notificationIdSeq = AtomicInteger(1)
 
     @Volatile var link: LinkInfo? = null; private set
     @Volatile var isPaired: Boolean = false; private set
@@ -77,12 +90,39 @@ class HuaweiSession(
     private var liteCounter: Long? = null
     private var counterIvRandomPrefix: Boolean = false
     private var uploadState: UploadState? = null
+    @Volatile private var filePullState: FilePullState? = null
+    @Volatile private var lastPressureHpa: Double = 1013.25
+    @Volatile private var lastWeatherReqMs: Long = 0L
+    private val weatherMutex = Mutex()
+
+    data class HistoricalHealthResult(
+        val daily: List<WatchHealth.DailyHealthSummary>,
+        val statusSegments: List<WatchHealth.StatusSegment>,
+        val samples: List<WatchHealth.SamplePoint> = emptyList()
+    )
+
+    private class FilePullState(
+        val fileId: Int,
+        val expectedSize: Int,
+        val unitSize: Int,
+        val maxApply: Int,
+        val noEncrypt: Boolean,
+        @Volatile var unitStartOffset: Int = 0,
+        @Volatile var unitExpectedLen: Int = 0,
+        val out: ByteArrayOutputStream = ByteArrayOutputStream(),
+        val deferred: CompletableDeferred<ByteArray> = CompletableDeferred()
+    )
 
     var onPairingStage: ((PairingStage) -> Unit)? = null
     var onPairingMethodDetected: ((PairingMethod) -> Unit)? = null
     var onWatchUdidDetected: ((String) -> Unit)? = null
     var onAppInstallStatus: ((Int, String) -> Unit)? = null
     var onAppMessage: ((String, ByteArray) -> Unit)? = null
+    var onWeatherRequested: (() -> Unit)? = null
+    var onFindPhoneRequest: ((Boolean) -> Unit)? = null
+    var onMusicControl: ((WatchMusic.ControlEvent) -> Unit)? = null
+    var onMusicUploadInfoRequested: ((WatchMusic.UploadInfoRequest) -> Unit)? = null
+    var onWatchFaceConfirmed: ((String) -> Unit)? = null
 
     private fun deviceIdBytes(): ByteArray {
         val saved = securePrefs.read("device_id")
@@ -94,6 +134,8 @@ class HuaweiSession(
 
     fun reset() {
         finishUpload(HuaweiProtocolException("Verbindung getrennt"))
+        filePullState?.deferred?.cancel()
+        filePullState = null
         p2pWaiters.values.forEach { it.completeExceptionally(HuaweiProtocolException("Verbindung getrennt")) }
         p2pWaiters.clear()
         waiters.forEach { it.deferred.completeExceptionally(HuaweiProtocolException("Verbindung getrennt")) }
@@ -149,6 +191,35 @@ class HuaweiSession(
 
     private fun handleUnsolicited(packet: HuaweiPacket) {
         if (!isPaired) return
+        if (packet.serviceId == WatchCommonFileTransfer.SERVICE_ID && packet.commandId == WatchCommonFileTransfer.CMD_CHUNK_DATA) {
+            val chunk = WatchCommonFileTransfer.parseChunkDataPayload(packet.body)
+            val pull = filePullState
+            if (chunk != null && pull != null && chunk.fileId == pull.fileId) {
+                pull.out.write(chunk.payload)
+                val totalNow = pull.out.size()
+                if (chunk.psn == 0) {
+                    log(LogKind.INFO, "TruSleep 0x2C/0x05 chunk off=${chunk.offset} len=${chunk.payload.size} total=$totalNow/${pull.expectedSize}")
+                }
+                if (pull.expectedSize > 0 && totalNow >= pull.expectedSize) {
+                    filePullState = null
+                    pull.deferred.complete(pull.out.toByteArray())
+                } else if (pull.unitExpectedLen > 0 && totalNow - pull.unitStartOffset >= pull.unitExpectedLen) {
+                    val nextOffset = totalNow
+                    val nextLen = minOf(pull.maxApply, pull.expectedSize - nextOffset).coerceAtLeast(1)
+                    pull.unitStartOffset = nextOffset
+                    pull.unitExpectedLen = nextLen
+                    scope.launch {
+                        sendFireAndForget(
+                            WatchCommonFileTransfer.SERVICE_ID,
+                            WatchCommonFileTransfer.CMD_REQUEST_CHUNK,
+                            WatchCommonFileTransfer.requestChunkTlv(pull.fileId, nextOffset, nextLen),
+                            encrypted = true
+                        )
+                    }
+                }
+            }
+            return
+        }
         val tlv = packet.tlv ?: return
 
         when {
@@ -188,6 +259,94 @@ class HuaweiSession(
                         )
                     }
                     log(LogKind.SUCCESS, "⌚ Watchface bestätigt: $fileName")
+                    onWatchFaceConfirmed?.invoke(fileName)
+                }
+            }
+            packet.serviceId == WatchDeviceSettings.SERVICE_FIND_LOST && packet.commandId == WatchDeviceSettings.CMD_FIND_PHONE -> {
+                val start = (tlv.intValue(0x01) ?: 1) != 0
+                scope.launch {
+                    sendFireAndForget(
+                        WatchDeviceSettings.SERVICE_FIND_LOST,
+                        WatchDeviceSettings.CMD_FIND_PHONE,
+                        WatchDeviceSettings.ackTlv()
+                    )
+                }
+                log(LogKind.INFO, if (start) "📱 Uhr sucht Telefon!" else "📱 Telefonsuche beendet")
+                onFindPhoneRequest?.invoke(start)
+            }
+            packet.serviceId == WatchMusic.SERVICE_ID && packet.commandId == WatchMusic.CMD_CONTROL -> {
+                val ctrl = WatchMusic.parseControl(tlv)
+                scope.launch {
+                    sendFireAndForget(WatchMusic.SERVICE_ID, WatchMusic.CMD_CONTROL, WatchMusic.ackTlv())
+                }
+                log(LogKind.INFO, "🎵 Musik-Steuerung von Uhr: ${ctrl.button?.labelDe ?: "Lautstärke ${ctrl.volume ?: "-"}"}")
+                onMusicControl?.invoke(ctrl)
+            }
+            packet.serviceId == WatchMusic.SERVICE_ID && packet.commandId == WatchMusic.CMD_UPLOAD_INFO -> {
+                WatchMusic.parseUploadInfoReq(tlv)?.let { req ->
+                    log(LogKind.INFO, "🎵 Metadaten-Anfrage für #${req.index} (${req.fileName})")
+                    onMusicUploadInfoRequested?.invoke(req)
+                }
+            }
+            packet.serviceId == WatchCommonFileTransfer.SERVICE_ID && packet.commandId == WatchCommonFileTransfer.CMD_DEVICE_STATUS -> {
+                filePullState?.let { pull ->
+                    filePullState = null
+                    pull.deferred.complete(pull.out.toByteArray())
+                }
+            }
+            packet.serviceId == WatchWeather.SERVICE_ID &&
+                packet.commandId == WatchWeather.CMD_WATCH_PRESSURE_REQ &&
+                tlv.value(0x7F) == null &&
+                tlv.value(0x01) != null -> {
+                log(LogKind.INFO, "⌚ Luftdruck-Anfrage von Uhr (0x0F/0x03)")
+                scope.launch {
+                    runCatching {
+                        request(
+                            WatchWeather.SERVICE_ID,
+                            WatchWeather.CMD_WATCH_PRESSURE_REQ,
+                            WatchWeather.buildAtmosphereTlv(lastPressureHpa),
+                            label = "Luftdruck",
+                            timeoutMs = 2_500L,
+                            quiet = true
+                        )
+                    }
+                }
+            }
+            packet.serviceId == WatchWeather.SERVICE_ID &&
+                packet.commandId == WatchWeather.CMD_WATCH_WEATHER_REQ &&
+                tlv.value(0x7F) == null -> {
+                log(LogKind.INFO, "⌚ Wetter-Anfrage von Uhr (0x0F/0x04): ${tlv.describe()}")
+                scope.launch {
+                    sendFireAndForget(
+                        WatchWeather.SERVICE_ID,
+                        WatchWeather.CMD_WATCH_WEATHER_REQ,
+                        WatchDeviceSettings.ackTlv()
+                    )
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastWeatherReqMs >= 5_000L) {
+                    lastWeatherReqMs = now
+                    onWeatherRequested?.invoke()
+                }
+            }
+            packet.serviceId == WatchWeather.SERVICE_ID &&
+                packet.commandId == WatchWeather.CMD_UNIT_REQ &&
+                tlv.value(0x7F) == null -> {
+                log(LogKind.INFO, "⌚ Wetter-Einheit von Uhr angefordert (0x0F/0x05)")
+                val now = System.currentTimeMillis()
+                if (now - lastWeatherReqMs >= 5_000L) {
+                    lastWeatherReqMs = now
+                    onWeatherRequested?.invoke()
+                }
+            }
+            packet.serviceId == WatchWeather.LOCATION_SERVICE_ID &&
+                packet.commandId == WatchWeather.CMD_LOCATION_REQ &&
+                tlv.value(0x7F) == null -> {
+                log(LogKind.INFO, "⌚ Standort-/Wetter-Anfrage von Uhr (0x18/0x06): ${tlv.describe()}")
+                val now = System.currentTimeMillis()
+                if (now - lastWeatherReqMs >= 5_000L) {
+                    lastWeatherReqMs = now
+                    onWeatherRequested?.invoke()
                 }
             }
         }
@@ -811,11 +970,762 @@ class HuaweiSession(
         }
     }
 
-    suspend fun sendWatchNotification(title: String, text: String, appId: String? = null) {
-        notificationId = (notificationId + 1) and 0xFFFF
-        val tlv = WatchNotification.request(notificationId, title, "BeyondGlance", text, appId)
+    suspend fun syncTime(): Boolean {
+        val resp = runCatching {
+            request(
+                WatchTimeSync.SERVICE_ID,
+                WatchTimeSync.COMMAND_ID,
+                WatchTimeSync.buildTlv(),
+                label = "Uhrzeit-Sync",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun sendWatchNotification(
+        title: String,
+        text: String,
+        appId: String? = null,
+        sender: String = "BeyondGlance",
+        vibrate: Boolean = true,
+        timestampSec: Int = (System.currentTimeMillis() / 1000L).toInt()
+    ): Pair<Int, Int> {
+        val id = notificationIdSeq.updateAndGet { (it % 65000) + 1 }
+        val msgType = WatchNotification.resolveMsgType(appId)
+        val tlv = WatchNotification.request(
+            id = id,
+            title = title,
+            sender = sender,
+            text = text,
+            appId = appId,
+            vibrate = vibrate,
+            timestampSec = timestampSec
+        )
         runCatching {
-            request(WatchNotification.SERVICE_ID, WatchNotification.COMMAND_ID, tlv, label = "Watch-Mitteilung", timeoutMs = 5_000L)
+            request(
+                WatchNotification.SERVICE_ID,
+                WatchNotification.COMMAND_ID,
+                tlv,
+                label = "Mitteilung (${appId ?: "system"} #$id)",
+                sliced = true,
+                timeoutMs = 5_000L
+            )
         }
+        return id to msgType
+    }
+
+    suspend fun dismissWatchNotification(id: Int, msgType: Int) {
+        val tlv = WatchNotification.delete(id, msgType)
+        runCatching {
+            request(
+                WatchNotification.SERVICE_ID,
+                WatchNotification.DELETE_COMMAND_ID,
+                tlv,
+                label = "Mitteilung löschen (#$id)",
+                timeoutMs = 4_000L,
+                quiet = true
+            )
+        }
+    }
+
+    suspend fun consultWeatherCapabilities() {
+        val svcResp = runCatching {
+            request(
+                0x01,
+                0x02,
+                HuaweiTLV().with(0x01, byteArrayOf(WatchWeather.SERVICE_ID.toByte())),
+                label = "Service-Caps 0x01/0x02",
+                timeoutMs = 3_000L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Caps 0x01/0x02 RX: code=${svcResp?.resultCode} tlv=${svcResp?.tlv?.describe()}")
+
+        val cmdResp = runCatching {
+            request(
+                0x01,
+                0x03,
+                HuaweiTLV()
+                    .with(0x01, byteArrayOf(WatchWeather.SERVICE_ID.toByte()))
+                    .with(0x02, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)),
+                label = "Command-Caps 0x01/0x03 (0x0F)",
+                timeoutMs = 3_000L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Caps 0x01/0x03 (0x0F) RX: code=${cmdResp?.resultCode} tlv=${cmdResp?.tlv?.describe()}")
+
+        val notifyResp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                0x09,
+                WatchWeather.notifyCapabilityTlv(0x03),
+                label = "Wetter-Phone-Caps (0x0F/0x09)",
+                timeoutMs = 2_500L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Connect 0x0F/0x09=${notifyResp?.resultCode}")
+    }
+
+    suspend fun pushWeather(
+        current: WatchWeather.CurrentWeatherPayload,
+        forecast: List<WatchWeather.DailyForecastItem>,
+        hourly: List<WatchWeather.HourlyForecastItem> = emptyList()
+    ): Boolean = weatherMutex.withLock {
+        lastPressureHpa = current.pressureHpa
+
+        // 1. Negotiate supported weather fields with the watch (oem.a -> 0x0F/0x02, oem.d -> 0x0F/0x06, oel.b -> 0x0F/0x0A)
+        val c2Resp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                WatchWeather.CMD_WATCH_TEMP_FLAG,
+                WatchWeather.queryConstraintTlv(),
+                label = "Wetter-Capabilities (0x0F/0x02)",
+                timeoutMs = 3_000L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x02 RX: ${c2Resp?.tlv?.describe()}")
+        val baseByte = c2Resp?.tlv?.value(0x01)?.firstOrNull()?.toInt()?.and(0xFF)
+
+        val c6Resp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                WatchWeather.CMD_WATCH_FORECAST_REQ,
+                WatchWeather.queryConstraintTlv(),
+                label = "Wetter-Capabilities-Erw. (0x0F/0x06)",
+                timeoutMs = 2_500L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x06 RX: ${c6Resp?.tlv?.describe()}")
+        val expandBytes = c6Resp?.tlv?.value(0x01)
+
+        val c10Resp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                WatchWeather.CMD_ALTITUDE_REQ,
+                WatchWeather.queryConstraintTlv(),
+                label = "Wetter-Vorhersage-Caps (0x0F/0x0A)",
+                timeoutMs = 2_500L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x0A RX: ${c10Resp?.tlv?.describe()}")
+        val futureByte = c10Resp?.tlv?.items?.lastOrNull { it.tag != 0x7F }?.value?.lastOrNull()?.toInt()?.and(0xFF)
+
+        val constraint = WatchWeather.parseWeatherConstraint(baseByte, expandBytes, futureByte)
+
+        // 1b. Notify watch of phone future-weather capability (oel.a -> 0x0F/0x09: 01=03)
+        val capNotifyResp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                0x09,
+                WatchWeather.notifyCapabilityTlv(0x03),
+                label = "Wetter-Phone-Caps (0x0F/0x09)",
+                timeoutMs = 2_500L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x09=${capNotifyResp?.resultCode}")
+
+        // 2. Push temperature unit (0x0F/0x05)
+        val unitResp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                WatchWeather.CMD_UNIT_REQ,
+                WatchWeather.weatherUnitTlv(current.temperatureUnit),
+                label = "Wetter-Einheit (°C)",
+                timeoutMs = 2_500L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x05=${unitResp?.resultCode}")
+
+        // 3. Push current weather (0x0F/0x01) with negotiated constraint tags
+        val curTlv = WatchWeather.buildCurrentWeatherTlv(current, constraint)
+        log(LogKind.INFO, "Wetter 0x0F/0x01 TX: ${curTlv.serialize().toHexCompact()}")
+        val curResp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                WatchWeather.CMD_CURRENT,
+                curTlv,
+                label = "Wetter (${current.cityName}, ${current.currentTempC}°C)",
+                sliced = true,
+                timeoutMs = 6_000L
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x01 RX: code=${curResp?.resultCode} tlv=${curResp?.tlv?.describe()}")
+        if (curResp == null) return false
+
+        // 3b. Push future weather forecast (0x0F/0x08 per oel.b)
+        if (forecast.isNotEmpty() || hourly.isNotEmpty()) {
+            val forecastTlv = WatchWeather.buildForecastTlv(
+                days = forecast,
+                hours = hourly,
+                includeSunriseSunset = constraint.sunriseSunsetSupport,
+                includeMoonPhase = constraint.moonPhaseSupport
+            )
+            val futResp = runCatching {
+                request(
+                    WatchWeather.SERVICE_ID,
+                    0x08,
+                    forecastTlv,
+                    label = "Wetter-Vorhersage (${hourly.size}h / ${forecast.size}T)",
+                    sliced = true,
+                    timeoutMs = 6_000L
+                )
+            }.getOrNull()
+            log(LogKind.INFO, "Wetter 0x0F/0x08 RX: code=${futResp?.resultCode} tlv=${futResp?.tlv?.describe()}")
+            if (futResp?.resultCode != HuaweiPacket.RESULT_SUCCESS) {
+                val fallbacks = listOf(
+                    "ohne-Mondphase" to WatchWeather.buildForecastTlv(
+                        days = forecast.take(5),
+                        hours = hourly.take(12),
+                        includeSunriseSunset = constraint.sunriseSunsetSupport,
+                        includeMoonPhase = false
+                    ),
+                    "nur-Tage" to WatchWeather.buildForecastTlv(
+                        days = forecast.take(5),
+                        hours = emptyList(),
+                        includeSunriseSunset = false,
+                        includeMoonPhase = false
+                    ),
+                    "nur-Stunden" to WatchWeather.buildForecastTlv(
+                        days = emptyList(),
+                        hours = hourly.take(12),
+                        includeSunriseSunset = false,
+                        includeMoonPhase = false
+                    ),
+                    "1-Tag-1-Stunde" to WatchWeather.buildForecastTlv(
+                        days = forecast.drop(1).take(1).map {
+                            it.copy(
+                                timestampSec = it.timestampSec + 43_200,
+                                weatherIcon = 1,
+                                highTempC = it.highTempC.coerceAtLeast(1),
+                                lowTempC = it.lowTempC.coerceAtLeast(0)
+                            )
+                        },
+                        hours = hourly.drop(1).take(1).map {
+                            it.copy(
+                                weatherIcon = 1,
+                                tempC = it.tempC.coerceAtLeast(1)
+                            )
+                        },
+                        includeSunriseSunset = false,
+                        includeMoonPhase = false
+                    )
+                )
+                for ((variant, tlv) in fallbacks) {
+                    val bytes = tlv.serialize()
+                    if (bytes.isEmpty()) continue
+                    log(LogKind.INFO, "Wetter 0x0F/0x08 $variant TX (${bytes.size}B): ${bytes.toHexCompact()}")
+                    val resp = runCatching {
+                        request(
+                            WatchWeather.SERVICE_ID,
+                            0x08,
+                            tlv,
+                            label = "Wetter-Vorhersage-$variant",
+                            sliced = bytes.size > 180,
+                            timeoutMs = 4_000L
+                        )
+                    }.getOrNull()
+                    log(LogKind.INFO, "Wetter 0x0F/0x08 $variant RX: code=${resp?.resultCode} tlv=${resp?.tlv?.describe()}")
+                    if (resp?.resultCode == HuaweiPacket.RESULT_SUCCESS) break
+                }
+            }
+        }
+
+        // Huawei Health (oeq.a) sends 0x0F/0x01 + 0x0F/0x08 only on success; 0x0F/0x0C is only for server errors (oeq.d).
+        curResp.resultCode == null || curResp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun fetchTodayHealth(): WatchHealth.WatchHealthSnapshot? {
+        val resp = runCatching {
+            request(
+                WatchHealth.SERVICE_ID,
+                WatchHealth.CMD_TODAY_TOTAL,
+                WatchHealth.todayTotalsRequest(),
+                label = "Health-Tageswerte",
+                timeoutMs = 6_000L
+            )
+        }.getOrNull() ?: return null
+        val tlv = resp.tlv ?: return null
+        log(LogKind.INFO, "Health 0x07/0x03 RX: ${tlv.describe()}")
+        return WatchHealth.parseTodayTotals(tlv)
+    }
+
+    /**
+     * Fetches multi-day sample frames (`0x07/0x0A..0x0B`) and status/sleep frames (`0x07/0x0C..0x0D`)
+     * for the last [days] days.
+     */
+    suspend fun fetchHistoricalHealth(days: Int = 7): List<WatchHealth.DailyHealthSummary> =
+        fetchHistoricalHealthDetailed(days).daily
+
+    suspend fun fetchHistoricalHealthDetailed(days: Int = 7): HistoricalHealthResult {
+        val endSec = (System.currentTimeMillis() / 1000L).toInt()
+        val startSec = (endSec - days.coerceIn(1, 30) * 86_400).coerceAtLeast(1)
+
+        val samples = mutableListOf<WatchHealth.SamplePoint>()
+        val sampleCountResp = runCatching {
+            request(
+                WatchHealth.SERVICE_ID,
+                WatchHealth.CMD_SAMPLE_COUNT,
+                WatchHealth.sampleFrameCountRequest(startSec, endSec),
+                label = "Health-Verlauf (Sample-Anzahl)",
+                timeoutMs = 6_000L
+            )
+        }.getOrNull()
+        val sampleCount = sampleCountResp?.tlv?.let { WatchHealth.parseFrameCount(it) } ?: 0
+        log(LogKind.INFO, "Health 0x07/0x0A RX: count=$sampleCount tlv=${sampleCountResp?.tlv?.describe()}")
+        val sampleStartIdx = (sampleCount - 128).coerceAtLeast(0)
+        for (idx in sampleStartIdx until sampleCount) {
+            val frameResp = runCatching {
+                request(
+                    WatchHealth.SERVICE_ID,
+                    WatchHealth.CMD_SAMPLE_FRAME,
+                    WatchHealth.frameIndexRequest(idx),
+                    label = "Health-Sample-Frame #$idx",
+                    timeoutMs = 6_000L
+                )
+            }.getOrNull()
+            if (idx == sampleStartIdx || idx == sampleCount - 1) {
+                log(LogKind.INFO, "Health 0x07/0x0B #$idx RX: ${frameResp?.tlv?.describe()?.take(200)}")
+            }
+            frameResp?.tlv?.let { samples.addAll(WatchHealth.parseSampleFrame(it)) }
+        }
+
+        val statuses = mutableListOf<WatchHealth.StatusSegment>()
+        val statusCountResp = runCatching {
+            request(
+                WatchHealth.SERVICE_ID,
+                WatchHealth.CMD_STATUS_COUNT,
+                WatchHealth.statusFrameCountRequest(startSec, endSec),
+                label = "Health-Verlauf (Status/Schlaf-Anzahl)",
+                timeoutMs = 6_000L
+            )
+        }.getOrNull()
+        val statusCount = statusCountResp?.tlv?.let { WatchHealth.parseFrameCount(it) } ?: 0
+        log(LogKind.INFO, "Health 0x07/0x0C RX: count=$statusCount tlv=${statusCountResp?.tlv?.describe()}")
+        val statusStartIdx = (statusCount - 128).coerceAtLeast(0)
+        for (idx in statusStartIdx until statusCount) {
+            val frameResp = runCatching {
+                request(
+                    WatchHealth.SERVICE_ID,
+                    WatchHealth.CMD_STATUS_FRAME,
+                    WatchHealth.frameIndexRequest(idx),
+                    label = "Health-Status-Frame #$idx",
+                    timeoutMs = 6_000L
+                )
+            }.getOrNull()
+            if (idx == statusStartIdx || idx == statusCount - 1) {
+                log(LogKind.INFO, "Health 0x07/0x0D #$idx RX: ${frameResp?.tlv?.describe()?.take(200)}")
+            }
+            frameResp?.tlv?.let { statuses.addAll(WatchHealth.parseStatusFrame(it)) }
+        }
+
+        log(LogKind.INFO, "Health parsed: samples=${samples.size} (types=${samples.map { it.type }.distinct()}), statuses=${statuses.size} (types=${statuses.map { it.type }.distinct()})")
+        return HistoricalHealthResult(
+            daily = WatchHealth.aggregateHistory(samples, statuses),
+            statusSegments = statuses,
+            samples = samples
+        )
+    }
+
+    suspend fun setCoreSleepEnabled(enabled: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchHealth.SERVICE_ID,
+                WatchHealth.CMD_CORE_SLEEP_SWITCH,
+                WatchHealth.coreSleepSwitchTlv(enabled),
+                label = "TruSleep ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun setContinuousHrEnabled(enabled: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchHealth.SERVICE_ID,
+                WatchHealth.CMD_CONTINUOUS_HR_SWITCH,
+                WatchHealth.continuousHrSwitchTlv(enabled),
+                label = "24h-Puls ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun setSpo2AutoEnabled(enabled: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchDeviceSettings.SERVICE_SPO2_AUTO,
+                WatchDeviceSettings.CMD_SPO2_AUTO,
+                WatchDeviceSettings.switchTlv(enabled),
+                label = "Auto-SpO2 ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun setStressAutoEnabled(enabled: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchDeviceSettings.SERVICE_STRESS_AUTO,
+                WatchDeviceSettings.CMD_STRESS_AUTO,
+                WatchDeviceSettings.switchTlv(enabled),
+                label = "Auto-Stress ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun sendFindWatch(start: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchDeviceSettings.SERVICE_FIND_LOST,
+                WatchDeviceSettings.CMD_FIND_WATCH,
+                WatchDeviceSettings.switchTlv(start),
+                label = if (start) "Uhr suchen (Klingeln EIN)" else "Uhr suchen (AUS)",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun sendAlarms(alarms: List<WatchAlarms.AlarmEntry>): Boolean {
+        val resp = runCatching {
+            request(
+                WatchAlarms.SERVICE_ID,
+                WatchAlarms.CMD_SET_EVENT_ALARM,
+                WatchAlarms.encodeEventAlarms(alarms),
+                label = "Wecker sync (${alarms.size} Einträge)",
+                sliced = true,
+                timeoutMs = 6_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun sendContacts(contacts: List<WatchContacts.ContactEntry>): Boolean {
+        val resp = runCatching {
+            request(
+                WatchContacts.SERVICE_ID,
+                WatchContacts.CMD_SET_CONTACTS,
+                WatchContacts.encodeContacts(contacts),
+                label = "Favoriten-Kontakte (${contacts.size})",
+                sliced = true,
+                timeoutMs = 6_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun sendDndConfig(
+        enabled: Boolean,
+        allDay: Boolean,
+        startHour: Int,
+        startMin: Int,
+        endHour: Int,
+        endMin: Int
+    ): Boolean {
+        val resp = runCatching {
+            request(
+                WatchDeviceSettings.SERVICE_DND,
+                WatchDeviceSettings.CMD_DND,
+                WatchDeviceSettings.dndTlv(enabled, allDay, startHour, startMin, endHour, endMin),
+                label = "Nicht stören ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun setRaiseToWakeEnabled(enabled: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchDeviceSettings.SERVICE_RAISE_TO_WAKE,
+                WatchDeviceSettings.CMD_RAISE_TO_WAKE,
+                WatchDeviceSettings.switchTlv(enabled),
+                label = "Handgelenk heben ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun setSedentaryReminderEnabled(enabled: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchDeviceSettings.SERVICE_SEDENTARY,
+                WatchDeviceSettings.CMD_SEDENTARY,
+                WatchDeviceSettings.switchTlv(enabled),
+                label = "Bewegungserinnerung ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun setBtLostAlertEnabled(enabled: Boolean): Boolean {
+        val resp = runCatching {
+            request(
+                WatchDeviceSettings.SERVICE_FIND_LOST,
+                WatchDeviceSettings.CMD_BT_LOST,
+                WatchDeviceSettings.switchTlv(enabled),
+                label = "BT-Trennungsalarm ${if (enabled) "EIN" else "AUS"}",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun fetchStressHistory(days: Int = 7): List<WatchStress.StressReading> {
+        val endSec = (System.currentTimeMillis() / 1000L).toInt()
+        val startSec = (endSec - days.coerceIn(1, 30) * 86_400).coerceAtLeast(1)
+        val countResp = runCatching {
+            request(
+                WatchStress.SERVICE_ID,
+                WatchStress.CMD_FRAME_LIST,
+                WatchStress.frameListRequest(startSec, endSec),
+                label = "Stress-Verlauf (Index)",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return emptyList()
+        val tlv = countResp.tlv ?: return emptyList()
+        log(LogKind.INFO, "Stress 0x20/0x01 RX: ${tlv.describe().take(200)}")
+        val (count, explicitIndices) = WatchStress.parseFrameIndices(tlv)
+        val indices = if (explicitIndices.isNotEmpty()) explicitIndices.take(32) else (0 until count.coerceAtMost(32)).toList()
+        val out = mutableListOf<WatchStress.StressReading>()
+        for (idx in indices) {
+            val detail = runCatching {
+                request(
+                    WatchStress.SERVICE_ID,
+                    WatchStress.CMD_FRAME_DETAIL,
+                    WatchStress.frameDetailRequest(idx),
+                    label = "Stress-Frame #$idx",
+                    timeoutMs = 5_000L
+                )
+            }.getOrNull()?.tlv ?: continue
+            if (idx == indices.firstOrNull()) {
+                log(LogKind.INFO, "Stress 0x20/0x02 #$idx RX: ${detail.describe().take(200)}")
+            }
+            out.addAll(WatchStress.parseFrameDetail(detail))
+        }
+        return out.sortedBy { it.timestampSec }
+    }
+
+    suspend fun fetchWorkouts(days: Int = 14): List<WatchWorkouts.ParsedWorkout> {
+        val endSec = (System.currentTimeMillis() / 1000L).toInt()
+        val startSec = (endSec - days.coerceIn(1, 60) * 86_400).coerceAtLeast(1)
+        val listResp = runCatching {
+            request(
+                WatchWorkouts.SERVICE_ID,
+                WatchWorkouts.CMD_RECORD_LIST,
+                WatchWorkouts.workoutListRequest(startSec, endSec),
+                label = "Trainingsliste (0x17/0x07)",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return emptyList()
+        val ids = listResp.tlv?.let { WatchWorkouts.parseWorkoutRecordIds(it) }.orEmpty()
+        val out = mutableListOf<WatchWorkouts.ParsedWorkout>()
+        for (id in ids.take(25)) {
+            val statTlv = runCatching {
+                request(
+                    WatchWorkouts.SERVICE_ID,
+                    WatchWorkouts.CMD_RECORD_STATISTIC,
+                    WatchWorkouts.workoutStatisticRequest(id),
+                    label = "Training #$id",
+                    timeoutMs = 5_000L
+                )
+            }.getOrNull()?.tlv ?: continue
+            WatchWorkouts.parseWorkoutStatistic(statTlv, id)?.let { out.add(it) }
+        }
+        return out.sortedByDescending { it.startTimeSec }
+    }
+
+    suspend fun pullTruSleepStateBin(days: Int = 2): ByteArray =
+        pullCommonFile(
+            fileName = WatchCommonFileTransfer.FILE_SLEEP_STATE_BIN,
+            fileType = WatchCommonFileTransfer.FILE_TYPE_SLEEP_STATE,
+            days = days
+        )
+
+    suspend fun pullTruSleepDataBin(days: Int = 2): ByteArray =
+        pullCommonFile(
+            fileName = WatchCommonFileTransfer.FILE_SLEEP_DATA_BIN,
+            fileType = WatchCommonFileTransfer.FILE_TYPE_SLEEP_DATA,
+            days = days
+        )
+
+    private suspend fun pullCommonFile(fileName: String, fileType: Int, days: Int = 2): ByteArray {
+        val endSec = (System.currentTimeMillis() / 1000L).toInt()
+        val startSec = (endSec - days.coerceIn(1, 7) * 86_400).coerceAtLeast(1)
+        return runCatching {
+            val reqResp = request(
+                WatchCommonFileTransfer.SERVICE_ID,
+                WatchCommonFileTransfer.CMD_REQUEST_FILE,
+                WatchCommonFileTransfer.requestFileTlv(fileName, fileType, startSec, endSec),
+                label = "TruSleep-Datei anfordern ($fileName)",
+                timeoutMs = 4_000L
+            )
+            val reqTlv = reqResp.tlv ?: return@runCatching ByteArray(0)
+            log(LogKind.INFO, "TruSleep 0x2C/0x01 ($fileName) RX: ${reqTlv.describe()}")
+            val errCode = reqTlv.intValue(0x7F)
+            if (errCode != null && errCode != HuaweiPacket.RESULT_SUCCESS) return@runCatching ByteArray(0)
+            val fileId = reqTlv.intValue(0x03) ?: reqTlv.intValue(0x01) ?: return@runCatching ByteArray(0)
+            val fileSize = reqTlv.intValue(0x04) ?: 0
+            if (fileSize <= 0) return@runCatching ByteArray(0)
+
+            val consultResp = request(
+                WatchCommonFileTransfer.SERVICE_ID,
+                WatchCommonFileTransfer.CMD_FILE_CONSULT,
+                WatchCommonFileTransfer.requestParamsTlv(fileId),
+                label = "TruSleep-Dateiparameter ($fileName)",
+                timeoutMs = 4_000L
+            )
+            log(LogKind.INFO, "TruSleep 0x2C/0x03 ($fileName) RX: ${consultResp.tlv?.describe()}")
+            val params = consultResp.tlv?.let { WatchCommonFileTransfer.parseFileConsultResponse(it) }
+                ?: return@runCatching ByteArray(0)
+
+            val maxApply = params.maxApply.coerceAtLeast(params.unitSize.coerceAtLeast(128))
+            val firstApply = minOf(maxApply, fileSize)
+            val pull = FilePullState(
+                fileId = fileId,
+                expectedSize = fileSize,
+                unitSize = params.unitSize.coerceAtLeast(32),
+                maxApply = maxApply,
+                noEncrypt = params.noEncrypt,
+                unitStartOffset = 0,
+                unitExpectedLen = firstApply
+            )
+            filePullState = pull
+            try {
+                sendFireAndForget(
+                    WatchCommonFileTransfer.SERVICE_ID,
+                    WatchCommonFileTransfer.CMD_REQUEST_CHUNK,
+                    WatchCommonFileTransfer.requestChunkTlv(fileId, 0, firstApply),
+                    encrypted = true
+                )
+                val pulled = withTimeout(10_000L) { pull.deferred.await() }
+                sendFireAndForget(
+                    WatchCommonFileTransfer.SERVICE_ID,
+                    WatchCommonFileTransfer.CMD_DEVICE_STATUS,
+                    WatchCommonFileTransfer.transferCompleteTlv(fileId, 1),
+                    encrypted = true
+                )
+                val hex = pulled.toHexCompact()
+                for ((chunkIdx, part) in hex.chunked(240).take(6).withIndex()) {
+                    log(LogKind.INFO, "TruSleep $fileName [${pulled.size}B #$chunkIdx]: $part")
+                }
+                pulled
+            } finally {
+                if (filePullState === pull) filePullState = null
+            }
+        }.onFailure { err ->
+            log(LogKind.INFO, "TruSleep $fileName Abruf: ${err.message}")
+        }.getOrDefault(ByteArray(0))
+    }
+
+    suspend fun listWatchFaces(): List<WatchFaceService.InstalledFace> {
+        val listResp = runCatching {
+            request(
+                WatchFaceService.SERVICE_ID,
+                WatchFaceService.LIST_COMMAND,
+                WatchFaceService.listRequest(),
+                label = "Watchface-Liste (0x27/0x02)",
+                timeoutMs = 6_000L
+            )
+        }.getOrNull() ?: return emptyList()
+        val raw = listResp.tlv?.let { WatchFaceService.parseList(it) }.orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val namesMap = runCatching {
+            val nameResp = request(
+                WatchFaceService.SERVICE_ID,
+                WatchFaceService.NAME_COMMAND,
+                WatchFaceService.nameRequest(raw),
+                label = "Watchface-Namen (0x27/0x06)",
+                sliced = true,
+                timeoutMs = 5_000L
+            )
+            nameResp.tlv?.let { WatchFaceService.parseNames(it) }.orEmpty()
+        }.getOrDefault(emptyMap())
+        return raw.map { face ->
+            val title = namesMap[face.name]
+            if (title.isNullOrBlank()) face else face.copy(title = title)
+        }
+    }
+
+    suspend fun activateWatchFace(fileName: String): Boolean {
+        val resp = runCatching {
+            request(
+                WatchFaceService.SERVICE_ID,
+                WatchFaceService.OPERATION_COMMAND,
+                WatchFaceService.operation(fileName, WatchFaceService.OP_ACTIVATE),
+                label = "Watchface aktivieren ($fileName)",
+                timeoutMs = 6_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun deleteWatchFace(fileName: String): Boolean {
+        val resp = runCatching {
+            request(
+                WatchFaceService.SERVICE_ID,
+                WatchFaceService.OPERATION_COMMAND,
+                WatchFaceService.operation(fileName, WatchFaceService.OP_DELETE),
+                label = "Watchface löschen ($fileName)",
+                timeoutMs = 6_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun sendMusicInfo(artist: String, title: String, playing: Boolean, volume: Int, maxVolume: Int): Boolean {
+        val resp = runCatching {
+            request(
+                WatchMusic.SERVICE_ID,
+                WatchMusic.CMD_INFO,
+                WatchMusic.infoTlv(artist, title, playing, volume, maxVolume),
+                label = "Musik-Status ($title)",
+                sliced = true,
+                timeoutMs = 4_000L
+            )
+        }.getOrNull() ?: return false
+        return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
+    }
+
+    suspend fun queryMusicStorage(): WatchMusic.MusicStorage? {
+        val resp = runCatching {
+            request(
+                WatchMusic.SERVICE_ID,
+                WatchMusic.CMD_STORAGE,
+                WatchMusic.storageRequestTlv(),
+                label = "Musikspeicher abfragen (0x25/0x04)",
+                timeoutMs = 5_000L
+            )
+        }.getOrNull() ?: return null
+        return resp.tlv?.let { WatchMusic.parseStorage(it) }
+    }
+
+    suspend fun replyMusicUploadInfo(index: Int, title: String, artist: String) {
+        runCatching {
+            sendFireAndForget(
+                WatchMusic.SERVICE_ID,
+                WatchMusic.CMD_UPLOAD_INFO,
+                WatchMusic.uploadInfoReplyTlv(index, title, artist)
+            )
+        }
+    }
+
+    suspend fun uploadMusicFile(data: ByteArray, fileName: String, progress: (Double) -> Unit) {
+        uploadFile(data, fileName, FileUpload.FileType.MUSIC, progress = progress)
     }
 }
