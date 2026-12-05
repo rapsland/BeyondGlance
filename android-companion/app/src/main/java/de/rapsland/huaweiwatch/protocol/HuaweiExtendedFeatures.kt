@@ -101,7 +101,8 @@ object WatchDeviceSettings {
     const val CMD_BT_LOST = 0x03
 
     const val SERVICE_SPO2_AUTO = 0x07
-    const val CMD_SPO2_AUTO = 0x22
+    // defpackage.mtg.e(int): sendCycleBloodOxygenEnableCmd -> 0x07/0x24 (36); 0x22 (34) is sendHeartRateRemindCmdDown
+    const val CMD_SPO2_AUTO = 0x24
 
     const val SERVICE_STRESS_AUTO = 0x20
     const val CMD_STRESS_AUTO = 0x06
@@ -286,6 +287,34 @@ object WatchStress {
         }
         walk(tlv)
         return readings
+    }
+
+    /**
+     * Parses `rrisqi_data.bin` (`0x2C`, fileType 16, version 3) used on GT 2 Pro
+     * (`defpackage.nyx.c` / `d` / `a`): 48-byte big-endian header followed by 66-byte records.
+     */
+    fun parsePeriodRriBin(data: ByteArray): List<StressReading> {
+        if (data.size < 48 + 66) return emptyList()
+        val version = ((data[10].toInt() and 0xFF) shl 8) or (data[11].toInt() and 0xFF)
+        if (version != 3) return emptyList()
+        fun u32Be(off: Int): Long =
+            ((data[off].toLong() and 0xFFL) shl 24) or
+                ((data[off + 1].toLong() and 0xFFL) shl 16) or
+                ((data[off + 2].toLong() and 0xFFL) shl 8) or
+                (data[off + 3].toLong() and 0xFFL)
+        val out = mutableListOf<StressReading>()
+        var off = 48
+        while (off + 66 <= data.size) {
+            val startSec = u32Be(off)
+            val endSec = u32Be(off + 4)
+            val score = data[off + 12].toInt() and 0xFF
+            val measureType = data[off + 15].toInt() and 0xFF
+            if (startSec > 0L && endSec > 0L && score in 1..99) {
+                out.add(StressReading(timestampSec = endSec, score = score, testType = measureType))
+            }
+            off += 66
+        }
+        return out
     }
 }
 

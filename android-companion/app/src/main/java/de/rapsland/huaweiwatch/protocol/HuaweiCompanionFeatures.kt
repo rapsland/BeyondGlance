@@ -829,8 +829,10 @@ object WatchCommonFileTransfer {
 
     const val FILE_SLEEP_STATE_BIN = "sleep_state.bin"
     const val FILE_SLEEP_DATA_BIN = "sleep_data.bin"
+    const val FILE_RRISQI_DATA_BIN = "rrisqi_data.bin"
     const val FILE_TYPE_SLEEP_STATE = 14
     const val FILE_TYPE_SLEEP_DATA = 15
+    const val FILE_TYPE_RRISQI_DATA = 16
 
     data class FileConsultParams(
         val fileId: Int,

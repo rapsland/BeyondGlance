@@ -296,4 +296,31 @@ class HuaweiExtendedProtocolTest {
         assertEquals(15, s.awakeMinutes)
         assertEquals(540, s.deepMinutes + s.lightMinutes + s.remMinutes)
     }
+
+    @Test
+    fun periodRriBinParsesVersion3StressRecords() {
+        val buf = ByteArray(48 + 66)
+        // Version = 3 at bytes 10..11 (big-endian)
+        buf[10] = 0x00
+        buf[11] = 0x03
+        // Record 0 at offset 48: startSec=0x6B120000, endSec=0x6B120258, score=42, measureType=1
+        val start = 0x6B120000
+        val end = 0x6B120258
+        buf[48] = ((start ushr 24) and 0xFF).toByte()
+        buf[49] = ((start ushr 16) and 0xFF).toByte()
+        buf[50] = ((start ushr 8) and 0xFF).toByte()
+        buf[51] = (start and 0xFF).toByte()
+        buf[52] = ((end ushr 24) and 0xFF).toByte()
+        buf[53] = ((end ushr 16) and 0xFF).toByte()
+        buf[54] = ((end ushr 8) and 0xFF).toByte()
+        buf[55] = (end and 0xFF).toByte()
+        buf[48 + 12] = 42
+        buf[48 + 15] = 1
+
+        val readings = WatchStress.parsePeriodRriBin(buf)
+        assertEquals(1, readings.size)
+        assertEquals(end.toLong(), readings[0].timestampSec)
+        assertEquals(42, readings[0].score)
+        assertEquals(1, readings[0].testType)
+    }
 }

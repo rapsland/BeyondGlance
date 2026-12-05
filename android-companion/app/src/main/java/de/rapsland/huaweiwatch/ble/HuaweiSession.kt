@@ -205,7 +205,8 @@ class HuaweiSession(
                     pull.deferred.complete(pull.out.toByteArray())
                 } else if (pull.unitExpectedLen > 0 && totalNow - pull.unitStartOffset >= pull.unitExpectedLen) {
                     val nextOffset = totalNow
-                    val nextLen = minOf(pull.maxApply, pull.expectedSize - nextOffset).coerceAtLeast(1)
+                    val stepSize = pull.unitSize.coerceIn(128, pull.maxApply.coerceAtLeast(128))
+                    val nextLen = minOf(stepSize, pull.expectedSize - nextOffset).coerceAtLeast(1)
                     pull.unitStartOffset = nextOffset
                     pull.unitExpectedLen = nextLen
                     scope.launch {
@@ -1370,6 +1371,7 @@ class HuaweiSession(
                 timeoutMs = 5_000L
             )
         }.getOrNull() ?: return false
+        log(LogKind.INFO, "Auto-SpO2 0x07/0x24 RX: result=${resp.resultCode} ${resp.tlv?.describe()?.take(120) ?: ""}")
         return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
     }
 
@@ -1383,6 +1385,7 @@ class HuaweiSession(
                 timeoutMs = 5_000L
             )
         }.getOrNull() ?: return false
+        log(LogKind.INFO, "Auto-Stress 0x20/0x06 RX: result=${resp.resultCode} ${resp.tlv?.describe()?.take(120) ?: ""}")
         return resp.resultCode == null || resp.resultCode == HuaweiPacket.RESULT_SUCCESS
     }
 
@@ -1518,6 +1521,14 @@ class HuaweiSession(
             }
             out.addAll(WatchStress.parseFrameDetail(detail))
         }
+        if (out.isEmpty()) {
+            val rriBin = pullPeriodRriBin(days = days)
+            if (rriBin.isNotEmpty()) {
+                val rriReadings = WatchStress.parsePeriodRriBin(rriBin)
+                log(LogKind.INFO, "Stress 0x2C/16 (rrisqi_data.bin): ${rriBin.size} B -> ${rriReadings.size} Werte")
+                out.addAll(rriReadings)
+            }
+        }
         return out.sortedBy { it.timestampSec }
     }
 
@@ -1564,6 +1575,13 @@ class HuaweiSession(
             days = days
         )
 
+    suspend fun pullPeriodRriBin(days: Int = 7): ByteArray =
+        pullCommonFile(
+            fileName = WatchCommonFileTransfer.FILE_RRISQI_DATA_BIN,
+            fileType = WatchCommonFileTransfer.FILE_TYPE_RRISQI_DATA,
+            days = days
+        )
+
     private suspend fun pullCommonFile(fileName: String, fileType: Int, days: Int = 2): ByteArray {
         val endSec = (System.currentTimeMillis() / 1000L).toInt()
         val startSec = (endSec - days.coerceIn(1, 7) * 86_400).coerceAtLeast(1)
@@ -1595,7 +1613,8 @@ class HuaweiSession(
                 ?: return@runCatching ByteArray(0)
 
             val maxApply = params.maxApply.coerceAtLeast(params.unitSize.coerceAtLeast(128))
-            val firstApply = minOf(maxApply, fileSize)
+            val stepSize = params.unitSize.coerceIn(128, maxApply)
+            val firstApply = minOf(stepSize, fileSize)
             val pull = FilePullState(
                 fileId = fileId,
                 expectedSize = fileSize,
@@ -1613,7 +1632,7 @@ class HuaweiSession(
                     WatchCommonFileTransfer.requestChunkTlv(fileId, 0, firstApply),
                     encrypted = true
                 )
-                val pulled = withTimeout(10_000L) { pull.deferred.await() }
+                val pulled = withTimeout(15_000L) { pull.deferred.await() }
                 sendFireAndForget(
                     WatchCommonFileTransfer.SERVICE_ID,
                     WatchCommonFileTransfer.CMD_DEVICE_STATUS,
