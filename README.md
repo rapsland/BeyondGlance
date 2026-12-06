@@ -34,6 +34,16 @@
 
 ---
 
+## Unterstützte Huawei-Modelle
+
+- **Getestet & verifiziert:** **Huawei Watch GT 2 Pro** (`454×454` AMOLED).
+- **Technisch kompatibel (Huawei Link v2 + JS Wear Engine, ungetestet):**
+  - **Basis-Funktionen** (Verbindung, Akku, Gesundheit, Wetter, Benachrichtigungen): **Watch GT 3 / GT 3 Pro, GT Runner, GT 4, GT 5, Watch Fit 2 / 3, Watch 3 / 3 Pro, Watch 4 / 4 Pro**.
+  - **Watch-Apps (`Libre` & `Marstek`):** Alle Huawei-Uhren mit LiteOS/HarmonyOS-JS-App-Support (nicht unterstützt auf älteren Modellen/Trackern ohne App-Installation wie Watch GT 1 oder Band 4–9).
+  - **Hinweis für andere Uhren:** Die mitgelieferten `.bin`-Watch-Apps sind per Debug-Profil (`.p7b`) an eine bestimmte Watch-UDID gebunden — für eine andere Uhr müssen die `.bin`-Pakete mit deren eigener UDID neu signiert werden (siehe unten).
+
+---
+
 ## Eigene Watch-Apps signieren & bauen (Windows)
 
 Private Schlüssel und Profile liegen lokal unter `signing/` und werden **nicht** in Git eingecheckt:
