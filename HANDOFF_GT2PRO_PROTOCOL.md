@@ -1,6 +1,6 @@
 # Handoff & Protokoll-Dokumentation: Huawei Watch GT 2 Pro (`BeyondGlance Watch`)
 
-Stand: **2026-12-05** | Companion-Version: **`1.7.12`** (`android-companion/version.properties`)
+Stand: **2026-12-06** | Companion-Version: **`1.7.16`** (`android-companion/version.properties`)
 
 ---
 
@@ -17,7 +17,7 @@ Stand: **2026-12-05** | Companion-Version: **`1.7.12`** (`android-companion/vers
 
 ---
 
-## 2. Aktueller Funktionsstatus (`v1.7.12` live verifiziert)
+## 2. Aktueller Funktionsstatus (`v1.7.16` live verifiziert)
 
 | Bereich | Status | Protokoll / Implementierung |
 |---|---|---|
@@ -29,7 +29,7 @@ Stand: **2026-12-05** | Companion-Version: **`1.7.12`** (`android-companion/vers
 | **Schlaf (TruSleep)** | **Funktioniert** (`624m`, Score `100`) | `0x07/0x0D` + `0x2C` `fileType = 14` (`sleep_state.bin`, `224` B) |
 | **Trainings** | **Funktioniert** (`144` Trainings) | `0x17/0x07`, `0x17/0x08` + Status-Fallback |
 | Watchfaces, Musik, P2P, Benachrichtigungen | Funktioniert | `0x27`, `0x25`, P2P, Notifications |
-| **Wetter-Vorhersage (`0x0F/0x08`)** | **Offen (`115001`)** | `0x0F/0x01` liefert `100000`, alle `0x0F/0x08`-Varianten liefern `115001` (`PARAM_ERROR`) |
+| **Wetter (`0x0F/0x01`, `0x18/0x07`, `0x0F/0x08`)** | **Funktioniert** | `0x0F/0x09` → `0x0F/0x05` → `0x0F/0x02`/`0x06`/`0x0A` → `0x0F/0x01` (Container `0x85` mit `0x06`=Low, `0x07`=High; `0x0F` UV-Index gegatet) → `0x18/0x07` (`CurrentGPSRequest`) → `0x0F/0x08` (**24h + 8 Tage**, `obsTime + 86400*i`, Sunrise/Sunset in UTC-Tagesgrenzen, Mondphase `1..8`, ohne leere `0x1A`/`0x1B`); alle liefern `100000` (`0x000186A0`) |
 
 ---
 
@@ -72,20 +72,24 @@ Stand: **2026-12-05** | Companion-Version: **`1.7.12`** (`android-companion/vers
   - `18..65`: 12 × IEEE-754 `float` (je 4 B)
 - **Wichtig für `0x2C/0x04` Streaming**: `maxApply` (`0x1E60` = `7776` B = 8 Chunks) auf einmal führt bei `rrisqi_data.bin` zu verlorenen BLE-Notifications (`Bad CRC` + `Bad magic byte`). In `HuaweiSession.kt` wird deshalb pro `0x2C/0x04`-Request genau `unitSize` (`0x03CC` = `972` B, 1 Chunk) angefordert (`pullCommonFile` + `handleUnsolicited`).
 
-### 3.3 Wetter-Push TX/RX-Logs (`0x0F/0x01` & `0x0F/0x08`, ungelöst)
+### 3.3 Verifizierter Wetter-Push (`v1.7.15`, 2026-12-06 — `0x0F/0x01`, `0x18/0x07`, `0x0F/0x08` alle `100000`)
 ```text
-12-05 12:36:21.243 20477  6529 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x01 RX: code=100000 tlv=7F=000186A0
-12-05 12:36:21.245 20477  6529 I BeyondGlanceCLI: [SENT] Wetter-Vorhersage (24h / 7T) (623 B, 3 Teile)
-12-05 12:36:21.285 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 RX: code=115001 tlv=7F=0001C139
-12-05 12:36:21.288 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 ohne-Mondphase TX (319B): 818128820C03046B13FCC0040102050104820C03046B140AD0040102050104820C03046B1418E0040102050104820C03046B1426F0040102050103820C03046B143500040102050103820C03046B144310040102050103820C03046B145120040102050103820C03046B145F30040102050102820C03046B146D40040102050102820C03046B147B50040102050102820C03046B148960040102050102820C03046B149770040102050102908111911B12046B1345F013010214010515010216046B13BA3217046B142B2E911B12046B14977013010714010215010016046B150BFC17046B157C95911B12046B15E8F013011214010415010216046B165DC317046B16CE00911B12046B173A7013010714010615010316046B17AF8617046B181F6F911B12046B188BF013010714010915010416046B19014717046B1970E1
-12-05 12:36:21.330 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 ohne-Mondphase RX: code=115001 tlv=7F=0001C139
-12-05 12:36:21.331 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 nur-Tage TX (87B): 9055910F12046B1345F0130102140105150102910F12046B149770130107140102150100910F12046B15E8F0130112140104150102910F12046B173A70130107140106150103910F12046B188BF0130107140109150104
-12-05 12:36:21.380 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 nur-Tage RX: code=115001 tlv=7F=0001C139
-12-05 12:36:21.382 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 nur-Stunden TX (171B): 818128820C03046B13FCC0040102050104820C03046B140AD0040102050104820C03046B1418E0040102050104820C03046B1426F0040102050103820C03046B143500040102050103820C03046B144310040102050103820C03046B145120040102050103820C03046B145F30040102050102820C03046B146D40040102050102820C03046B147B50040102050102820C03046B148960040102050102820C03046B149770040102050102
-12-05 12:36:21.426 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 nur-Stunden RX: code=115001 tlv=7F=0001C139
-12-05 12:36:21.427 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 1-Tag-1-Stunde TX (35B): 810E820C03046B140AD00401010501049011910F12046B154030130101140102150100
-12-05 12:36:21.459 20477  6560 I BeyondGlanceCLI: [INFO] Wetter 0x0F/0x08 1-Tag-1-Stunde RX: code=115001 tlv=7F=0001C139
+12-06 12:12:11.115 Caps 0x01/0x03 (0x0F) RX: code=null tlv=81=02010F0409010101010101010101
+12-06 12:12:30.405 Wetter 0x0F/0x09=100000
+12-06 12:12:30.453 Wetter 0x0F/0x05=100000
+12-06 12:12:30.503 Wetter 0x0F/0x02 RX: 01=FF
+12-06 12:12:30.556 Wetter 0x0F/0x06 RX: 01=000F
+12-06 12:12:30.631 Wetter 0x0F/0x0A RX: 01=00000003
+12-06 12:12:30.704 Wetter 0x0F/0x01 RX: code=100000 tlv=7F=000186A0
+12-06 12:12:30.759 Wetter 0x18/0x07 RX: code=100000 tlv=7F=000186A0
+12-06 12:12:30.770 [SENT] Wetter-Vorhersage-gb-24h-8T-sun-moonPhase (655 B, 3 Teile)
+12-06 12:12:30.819 Wetter 0x0F/0x08 gb-24h-8T-sun-moonPhase RX: code=100000 tlv=7F=000186A0
+12-06 12:12:30.819 [SUCCESS] Wetter an Uhr gesendet: Lippstadt 0°C (24h / 8 Tage)
 ```
+
+Ursachen für die früheren Wetterfehler (alle behoben):
+1. `0x0F/0x01`: Container-Tag für Min/Max-Temperatur war `0x82` statt **`0x85`** (`defpackage.oem.a` -> `SPORT_TYPE_VOLLEYBALL = 133`), `0x06`/`0x07` waren vertauscht (`0x06` = Low, `0x07` = High) und Tag `0x0F` (UV-Index) war nicht auf Capability gegatet.
+2. `0x0F/0x08`: Es fehlten `0x0F/0x09` vor jedem Sync, `0x18/0x07` (`CurrentGPSRequest`, `lon`/`lat` als 8B Little-Endian Double) zwischen `0x0F/0x01` und `0x0F/0x08` sowie **8 Tage** (`today + 7 Folgetage`) mit `observationTime + 86400 * i`.
 
 ---
 
@@ -105,10 +109,5 @@ Beim Verbinden von Huawei Health (`17.0.10.300`) mit derselben GT 2 Pro wurden i
 
 ---
 
-## 5. Nächster Schritt für Wetter (`0x0F/0x08`)
-
-Da auch die minimale `35`-Byte-Probe (`1-Tag-1-Stunde`) `115001` liefert, ist statisches Raten an `WatchWeather.buildForecastTlv` (`HuaweiCompanionFeatures.kt`) ausgeschöpft. Zum Lösen von `0x0F/0x08` wird **ein einziges unverschlüsseltes Referenzpaket** von Huawei Health benötigt:
-
-1. **Option A (gerootetes Zweit-Android-Gerät)**: Frida-Hook auf die `0x0F/0x08`-Paketbildung (`oel`/`oem` in `huawei.health_17.0.10.300.apk`) vor der Verschlüsselung.
-2. **Option B (ohne Root)**: `huawei.health_17.0.10.300.apk` mit `frida-gadget` neu paketieren & signieren (erfordert Deinstallation/Ersatz des offiziellen Huawei Health auf dem Testgerät).
-3. Danach: Referenzpaket 1:1 über `BeyondGlance Watch` replayen (nur Timestamps anpassen) und Feld für Feld gegen `WatchWeather.buildForecastTlv` bis zum Verschwinden von `115001` bisizieren.
+## 5. Status
+Alle Kernfunktionen für die Huawei Watch GT 2 Pro (inkl. aktuellem Wetter & 24h/8-Tage-Vorhersage) sind vollständig implementiert und live verifiziert.

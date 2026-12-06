@@ -32,7 +32,9 @@ object WeatherProvider {
         val current: WatchWeather.CurrentWeatherPayload,
         val forecast: List<WatchWeather.DailyForecastItem>,
         val hourly: List<WatchWeather.HourlyForecastItem>,
-        val snapshot: WeatherSnapshot
+        val snapshot: WeatherSnapshot,
+        val latitude: Double = 0.0,
+        val longitude: Double = 0.0
     )
 
     suspend fun fetchForCity(cityQuery: String): WeatherFetchResult = withContext(Dispatchers.IO) {
@@ -84,7 +86,7 @@ object WeatherProvider {
             "&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl" +
             "&hourly=temperature_2m,weather_code" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset" +
-            "&timeformat=unixtime&timezone=auto&forecast_days=7"
+            "&timeformat=unixtime&timezone=auto&forecast_days=8"
 
         val root = JSONObject(httpGet(forecastUrl))
         val currentObj = root.getJSONObject("current")
@@ -109,7 +111,7 @@ object WeatherProvider {
 
         val forecastItems = ArrayList<WatchWeather.DailyForecastItem>()
         val forecastSnapshots = ArrayList<WeatherForecastSnapshot>()
-        val count = minOf(times?.length() ?: 0, 7)
+        val count = minOf(times?.length() ?: 0, 8)
         for (i in 0 until count) {
             val tsSec = times?.optLong(i, 0L)?.toInt() ?: 0
             val dayWmo = codes?.optInt(i, wmo) ?: wmo
@@ -188,7 +190,7 @@ object WeatherProvider {
             updatedAtMs = nowMs
         )
 
-        return WeatherFetchResult(payload, forecastItems, hourlyItems, snapshot)
+        return WeatherFetchResult(payload, forecastItems, hourlyItems, snapshot, lat, lon)
     }
 
     private fun geocodeCity(city: String): Triple<String, Double, Double> {

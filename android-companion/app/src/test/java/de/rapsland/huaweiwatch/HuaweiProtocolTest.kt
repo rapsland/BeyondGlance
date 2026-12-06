@@ -215,9 +215,16 @@ class HuaweiProtocolTest {
         assertEquals((-4).toByte(), cur.value(0x09)!![0])
         val inner81 = HuaweiTLV.parse(cur.value(0x81)!!)
         assertEquals(14, inner81.intValue(0x02))
-        val inner82 = HuaweiTLV.parse(cur.value(0x82)!!)
-        assertEquals(2.toByte(), inner82.value(0x06)!![0])
-        assertEquals((-7).toByte(), inner82.value(0x07)!![0])
+        assertEquals(null, cur.value(0x82))
+        assertEquals(null, cur.value(0x0F))
+        val inner85 = HuaweiTLV.parse(cur.value(0x85)!!)
+        assertEquals((-7).toByte(), inner85.value(0x06)!![0])
+        assertEquals(2.toByte(), inner85.value(0x07)!![0])
+
+        val gps = WatchWeather.buildCurrentGpsTlv(1_764_696_140, 51.67, 8.35)
+        assertEquals(1_764_696_140, gps.intValue(0x01))
+        assertEquals(8, gps.value(0x02)!!.size)
+        assertEquals(8, gps.value(0x03)!!.size)
 
         val forecast = WatchWeather.buildForecastTlv(
             days = listOf(

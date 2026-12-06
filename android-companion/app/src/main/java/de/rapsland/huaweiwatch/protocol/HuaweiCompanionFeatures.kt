@@ -51,6 +51,7 @@ object WatchWeather {
 
     const val LOCATION_SERVICE_ID = 0x18
     const val CMD_LOCATION_REQ = 0x06
+    const val CMD_CURRENT_GPS = 0x07
 
     data class WeatherConstraint(
         val weatherSupport: Boolean = true,
@@ -64,7 +65,8 @@ object WatchWeather {
         val timeSupport: Boolean = false,
         val sourceSupport: Boolean = false,
         val sunriseSunsetSupport: Boolean = false,
-        val moonPhaseSupport: Boolean = false
+        val moonPhaseSupport: Boolean = false,
+        val uvIndexSupport: Boolean = false
     )
 
     data class CurrentWeatherPayload(
@@ -141,6 +143,29 @@ object WatchWeather {
     fun notifyCapabilityTlv(flags: Int = 0x03): HuaweiTLV =
         HuaweiTLV().with(0x01, byteArrayOf((flags and 0xFF).toByte()))
 
+    /**
+     * `0x18 / 0x07` (`GpsAndTime.CurrentGPSRequest`): current timestamp + phone coordinates
+     * sent between `0x0F/0x01` and `0x0F/0x08` by both Huawei Health and Gadgetbridge.
+     */
+    fun buildCurrentGpsTlv(
+        timestampSec: Int,
+        latitude: Double,
+        longitude: Double
+    ): HuaweiTLV {
+        val lonBytes = java.nio.ByteBuffer.allocate(8)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putDouble(longitude)
+            .array()
+        val latBytes = java.nio.ByteBuffer.allocate(8)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putDouble(latitude)
+            .array()
+        return HuaweiTLV()
+            .with(0x01, intToBigEndian32(timestampSec))
+            .with(0x02, lonBytes)
+            .with(0x03, latBytes)
+    }
+
     fun weatherUnitTlv(unit: Int = 0): HuaweiTLV =
         HuaweiTLV().with(0x01, byteArrayOf(unit.coerceIn(0, 1).toByte()))
 
@@ -200,13 +225,14 @@ object WatchWeather {
      * Exact `0x0F / 0x01` encoder matching `defpackage.oem.c(mlb, oeo)` + `oem.d(mlb, oeo)`:
      * - `0x81`: `0x02` (`weatherIcon`), `0x03` (`windDirection`, `windLevel`)
      * - `0x04` (2B): `pm25` (only if `pm25Support` & `pm25 >= 0`)
-     * - `0x82`: `0x06` (`highTempC`), `0x07` (`lowTempC`)
+     * - `0x85`: `0x06` (`highTempC`), `0x07` (`lowTempC`) (`oem.a` -> `SPORT_TYPE_VOLLEYBALL = 133 = 0x85`)
      * - `0x08`: `cityName` (UTF-8)
      * - `0x09` (1B signed): `currentTempC`
      * - `0x0A` (1B): `temperatureUnit` (`0` = Celsius, `1` = Fahrenheit)
      * - `0x0B` (2B): `aqi` (only if `aqiSupport` & `aqi >= 0`)
      * - `0x0C` (4B): `observationTimeSec` (only if `timeSupport`)
      * - `0x0E`: `weatherSource` (only if `sourceSupport`)
+     * - `0x0F` (1B): `uvIndex` (only if `uvIndexSupport` & `uvIndex >= 0`, `oem.d` -> `oes.m()`)
      */
     fun buildCurrentWeatherTlv(
         weather: CurrentWeatherPayload,
@@ -237,11 +263,13 @@ object WatchWeather {
         }
 
         if (constraint.temperatureSupport) {
-            val highLow = HuaweiTLV()
-                .with(0x06, byteArrayOf(weather.highTempC.coerceIn(-128, 127).toByte()))
-                .with(0x07, byteArrayOf(weather.lowTempC.coerceIn(-128, 127).toByte()))
+            // Verified against defpackage.oem.a (mlb.r()=lowestTemp, mlb.p()=highestTemp) and Gadgetbridge Weather.java:
+            // 0x06 = lowTempC, 0x07 = highTempC inside container 0x85.
+            val lowHigh = HuaweiTLV()
+                .with(0x06, byteArrayOf(weather.lowTempC.coerceIn(-128, 127).toByte()))
+                .with(0x07, byteArrayOf(weather.highTempC.coerceIn(-128, 127).toByte()))
                 .serialize()
-            tlv = tlv.with(0x82, highLow)
+            tlv = tlv.with(0x85, lowHigh)
         }
 
         if (constraint.locationNameSupport) {
@@ -269,7 +297,7 @@ object WatchWeather {
             tlv = tlv.with(0x0E, weather.weatherSource.take(32).toByteArray(Charsets.UTF_8))
         }
 
-        if (weather.uvIndex >= 0) {
+        if (constraint.uvIndexSupport && weather.uvIndex >= 0) {
             tlv = tlv.with(0x0F, byteArrayOf(weather.uvIndex.coerceIn(0, 15).toByte()))
         }
 
@@ -283,6 +311,7 @@ object WatchWeather {
         days: List<DailyForecastItem>,
         hours: List<HourlyForecastItem> = emptyList(),
         includeSunriseSunset: Boolean = false,
+        includeMoonRiseSet: Boolean = false,
         includeMoonPhase: Boolean = false
     ): HuaweiTLV {
         var root = HuaweiTLV()
@@ -301,7 +330,7 @@ object WatchWeather {
 
         if (days.isNotEmpty()) {
             var daysTlv = HuaweiTLV()
-            for (day in days.take(7)) {
+            for (day in days.take(8)) {
                 var item = HuaweiTLV()
                     .with(0x12, intToBigEndian32(day.timestampSec))
                     .with(0x13, byteArrayOf(day.weatherIcon.coerceIn(0, 255).toByte()))
@@ -311,6 +340,11 @@ object WatchWeather {
                     item = item
                         .with(0x16, intToBigEndian32(day.sunriseSec))
                         .with(0x17, intToBigEndian32(day.sunsetSec))
+                }
+                if (includeMoonRiseSet && day.sunriseSec > 0 && day.sunsetSec > 0) {
+                    item = item
+                        .with(0x1A, intToBigEndian32(day.sunsetSec))
+                        .with(0x1B, intToBigEndian32(day.sunriseSec))
                 }
                 if (includeMoonPhase && day.timestampSec > 0) {
                     item = item.with(0x1E, byteArrayOf(computeMoonPhase(day.timestampSec).toByte()))

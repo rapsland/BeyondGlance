@@ -1043,13 +1043,15 @@ class HuaweiSession(
         }.getOrNull()
         log(LogKind.INFO, "Caps 0x01/0x02 RX: code=${svcResp?.resultCode} tlv=${svcResp?.tlv?.describe()}")
 
+        val cmdReqInner = HuaweiTLV()
+            .with(0x02, byteArrayOf(WatchWeather.SERVICE_ID.toByte()))
+            .with(0x03, byteArrayOf(0x01, 0x03, 0x05, 0x06, 0x07, 0x08, 0x0A, 0x0B, 0x0C))
+            .serialize()
         val cmdResp = runCatching {
             request(
                 0x01,
                 0x03,
-                HuaweiTLV()
-                    .with(0x01, byteArrayOf(WatchWeather.SERVICE_ID.toByte()))
-                    .with(0x02, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)),
+                HuaweiTLV().with(0x81, cmdReqInner),
                 label = "Command-Caps 0x01/0x03 (0x0F)",
                 timeoutMs = 3_000L,
                 quiet = true
@@ -1073,11 +1075,39 @@ class HuaweiSession(
     suspend fun pushWeather(
         current: WatchWeather.CurrentWeatherPayload,
         forecast: List<WatchWeather.DailyForecastItem>,
-        hourly: List<WatchWeather.HourlyForecastItem> = emptyList()
+        hourly: List<WatchWeather.HourlyForecastItem> = emptyList(),
+        latitude: Double? = null,
+        longitude: Double? = null
     ): Boolean = weatherMutex.withLock {
         lastPressureHpa = current.pressureHpa
 
-        // 1. Negotiate supported weather fields with the watch (oem.a -> 0x0F/0x02, oem.d -> 0x0F/0x06, oel.b -> 0x0F/0x0A)
+        // 0. WeatherStart (0x0F/0x09 = 0x03) at the start of every weather sync (matches Gadgetbridge HuaweiWeatherManager)
+        val startResp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                0x09,
+                WatchWeather.notifyCapabilityTlv(0x03),
+                label = "Wetter-Start (0x0F/0x09)",
+                timeoutMs = 2_000L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x09=${startResp?.resultCode}")
+
+        // 1. Push temperature unit (0x0F/0x05) before capability query, matching Huawei Health & Gadgetbridge
+        val unitResp = runCatching {
+            request(
+                WatchWeather.SERVICE_ID,
+                WatchWeather.CMD_UNIT_REQ,
+                WatchWeather.weatherUnitTlv(current.temperatureUnit),
+                label = "Wetter-Einheit (°C)",
+                timeoutMs = 2_500L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Wetter 0x0F/0x05=${unitResp?.resultCode}")
+
+        // 2. Negotiate supported weather fields with the watch (oem.a -> 0x0F/0x02, oem.d -> 0x0F/0x06, oel.b -> 0x0F/0x0A)
         val c2Resp = runCatching {
             request(
                 WatchWeather.SERVICE_ID,
@@ -1119,33 +1149,7 @@ class HuaweiSession(
 
         val constraint = WatchWeather.parseWeatherConstraint(baseByte, expandBytes, futureByte)
 
-        // 1b. Notify watch of phone future-weather capability (oel.a -> 0x0F/0x09: 01=03)
-        val capNotifyResp = runCatching {
-            request(
-                WatchWeather.SERVICE_ID,
-                0x09,
-                WatchWeather.notifyCapabilityTlv(0x03),
-                label = "Wetter-Phone-Caps (0x0F/0x09)",
-                timeoutMs = 2_500L,
-                quiet = true
-            )
-        }.getOrNull()
-        log(LogKind.INFO, "Wetter 0x0F/0x09=${capNotifyResp?.resultCode}")
-
-        // 2. Push temperature unit (0x0F/0x05)
-        val unitResp = runCatching {
-            request(
-                WatchWeather.SERVICE_ID,
-                WatchWeather.CMD_UNIT_REQ,
-                WatchWeather.weatherUnitTlv(current.temperatureUnit),
-                label = "Wetter-Einheit (°C)",
-                timeoutMs = 2_500L,
-                quiet = true
-            )
-        }.getOrNull()
-        log(LogKind.INFO, "Wetter 0x0F/0x05=${unitResp?.resultCode}")
-
-        // 3. Push current weather (0x0F/0x01) with negotiated constraint tags
+        // 3. Push current weather (0x0F/0x01) with negotiated constraint tags (0x85 low/high container)
         val curTlv = WatchWeather.buildCurrentWeatherTlv(current, constraint)
         log(LogKind.INFO, "Wetter 0x0F/0x01 TX: ${curTlv.serialize().toHexCompact()}")
         val curResp = runCatching {
@@ -1161,81 +1165,61 @@ class HuaweiSession(
         log(LogKind.INFO, "Wetter 0x0F/0x01 RX: code=${curResp?.resultCode} tlv=${curResp?.tlv?.describe()}")
         if (curResp == null) return false
 
-        // 3b. Push future weather forecast (0x0F/0x08 per oel.b)
-        if (forecast.isNotEmpty() || hourly.isNotEmpty()) {
-            val forecastTlv = WatchWeather.buildForecastTlv(
-                days = forecast,
-                hours = hourly,
-                includeSunriseSunset = constraint.sunriseSunsetSupport,
-                includeMoonPhase = constraint.moonPhaseSupport
+        // 3a. Send current GPS & time (0x18/0x07) right between 0x0F/0x01 and 0x0F/0x08
+        // (matches Gadgetbridge SendGpsAndTimeToDeviceRequest & Huawei Health live trace)
+        if (latitude != null && longitude != null && (latitude != 0.0 || longitude != 0.0)) {
+            val gpsTlv = WatchWeather.buildCurrentGpsTlv(
+                timestampSec = current.observationTimeSec - 60,
+                latitude = latitude,
+                longitude = longitude
             )
-            val futResp = runCatching {
+            val gpsResp = runCatching {
                 request(
-                    WatchWeather.SERVICE_ID,
-                    0x08,
-                    forecastTlv,
-                    label = "Wetter-Vorhersage (${hourly.size}h / ${forecast.size}T)",
-                    sliced = true,
-                    timeoutMs = 6_000L
+                    WatchWeather.LOCATION_SERVICE_ID,
+                    WatchWeather.CMD_CURRENT_GPS,
+                    gpsTlv,
+                    label = "Wetter-GPS (0x18/0x07)",
+                    timeoutMs = 3_000L,
+                    quiet = true
                 )
             }.getOrNull()
-            log(LogKind.INFO, "Wetter 0x0F/0x08 RX: code=${futResp?.resultCode} tlv=${futResp?.tlv?.describe()}")
-            if (futResp?.resultCode != HuaweiPacket.RESULT_SUCCESS) {
-                val fallbacks = listOf(
-                    "ohne-Mondphase" to WatchWeather.buildForecastTlv(
-                        days = forecast.take(5),
-                        hours = hourly.take(12),
-                        includeSunriseSunset = constraint.sunriseSunsetSupport,
-                        includeMoonPhase = false
-                    ),
-                    "nur-Tage" to WatchWeather.buildForecastTlv(
-                        days = forecast.take(5),
-                        hours = emptyList(),
-                        includeSunriseSunset = false,
-                        includeMoonPhase = false
-                    ),
-                    "nur-Stunden" to WatchWeather.buildForecastTlv(
-                        days = emptyList(),
-                        hours = hourly.take(12),
-                        includeSunriseSunset = false,
-                        includeMoonPhase = false
-                    ),
-                    "1-Tag-1-Stunde" to WatchWeather.buildForecastTlv(
-                        days = forecast.drop(1).take(1).map {
-                            it.copy(
-                                timestampSec = it.timestampSec + 43_200,
-                                weatherIcon = 1,
-                                highTempC = it.highTempC.coerceAtLeast(1),
-                                lowTempC = it.lowTempC.coerceAtLeast(0)
-                            )
-                        },
-                        hours = hourly.drop(1).take(1).map {
-                            it.copy(
-                                weatherIcon = 1,
-                                tempC = it.tempC.coerceAtLeast(1)
-                            )
-                        },
-                        includeSunriseSunset = false,
-                        includeMoonPhase = false
-                    )
+            log(LogKind.INFO, "Wetter 0x18/0x07 RX: code=${gpsResp?.resultCode} tlv=${gpsResp?.tlv?.describe()}")
+        }
+
+        // 3b. Push future weather forecast (0x0F/0x08): 24h + 8 days (today + 7 days),
+        // exact observationTime + 86400*i stride, sunrise/sunset clamped to UTC day bounds, moonPhase 1..8
+        if (forecast.isNotEmpty() || hourly.isNotEmpty()) {
+            val todayUtcStartSec = (current.observationTimeSec.toLong() / 86_400L) * 86_400L
+            val gbForecast = forecast.take(8).mapIndexed { idx, day ->
+                val dayStart = todayUtcStartSec + idx * 86_400L
+                val dayEnd = dayStart + 86_400L
+                val validSr = if (day.sunriseSec.toLong() in (dayStart + 1)..dayEnd) day.sunriseSec else 0
+                val validSs = if (day.sunsetSec.toLong() in (dayStart + 1)..dayEnd) day.sunsetSec else 0
+                day.copy(
+                    timestampSec = current.observationTimeSec + idx * 86_400,
+                    sunriseSec = validSr,
+                    sunsetSec = validSs
                 )
-                for ((variant, tlv) in fallbacks) {
-                    val bytes = tlv.serialize()
-                    if (bytes.isEmpty()) continue
-                    log(LogKind.INFO, "Wetter 0x0F/0x08 $variant TX (${bytes.size}B): ${bytes.toHexCompact()}")
-                    val resp = runCatching {
-                        request(
-                            WatchWeather.SERVICE_ID,
-                            0x08,
-                            tlv,
-                            label = "Wetter-Vorhersage-$variant",
-                            sliced = bytes.size > 180,
-                            timeoutMs = 4_000L
-                        )
-                    }.getOrNull()
-                    log(LogKind.INFO, "Wetter 0x0F/0x08 $variant RX: code=${resp?.resultCode} tlv=${resp?.tlv?.describe()}")
-                    if (resp?.resultCode == HuaweiPacket.RESULT_SUCCESS) break
-                }
+            }
+            val forecastTlv = WatchWeather.buildForecastTlv(
+                days = gbForecast,
+                hours = hourly.take(24),
+                includeSunriseSunset = constraint.sunriseSunsetSupport,
+                includeMoonRiseSet = false,
+                includeMoonPhase = constraint.moonPhaseSupport
+            )
+            if (forecastTlv.items.isNotEmpty()) {
+                val resp = runCatching {
+                    request(
+                        WatchWeather.SERVICE_ID,
+                        WatchWeather.CMD_FORECAST,
+                        forecastTlv,
+                        label = "Wetter-Vorhersage (${hourly.take(24).size}h / ${gbForecast.size} Tage)",
+                        sliced = true,
+                        timeoutMs = 5_000L
+                    )
+                }.getOrNull()
+                log(LogKind.INFO, "Wetter 0x0F/0x08 RX: code=${resp?.resultCode}")
             }
         }
 

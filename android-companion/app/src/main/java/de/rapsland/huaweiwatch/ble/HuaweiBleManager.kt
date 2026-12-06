@@ -1024,7 +1024,13 @@ class HuaweiBleManager(
             }
             hubStore.updateWeather(result.snapshot)
             if (session.isPaired) {
-                val ok = session.pushWeather(result.current, result.forecast, result.hourly)
+                val ok = session.pushWeather(
+                    current = result.current,
+                    forecast = result.forecast,
+                    hourly = result.hourly,
+                    latitude = result.latitude,
+                    longitude = result.longitude
+                )
                 if (ok) {
                     appendLog(
                         LogKind.SUCCESS,
