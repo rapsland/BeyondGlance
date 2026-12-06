@@ -1,0 +1,336 @@
+.screen {
+    width: 454px;
+    height: 454px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    background-color: #000000;
+}
+
+.page {
+    width: 454px;
+    height: 454px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    background-color: #000000;
+}
+
+.dots {
+    width: 240px;
+    height: 40px;
+    margin-top: 24px;
+    font-size: 30px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.card-top {
+    width: 340px;
+    height: 120px;
+    margin-top: 6px;
+    border-radius: 28px;
+    background-color: #111827;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+}
+
+.card-bot {
+    width: 340px;
+    height: 136px;
+    margin-top: 8px;
+    border-radius: 28px;
+    background-color: #111827;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+}
+
+.bg-main {
+    width: 320px;
+    height: 52px;
+    font-size: 38px;
+    color: #34D399;
+    text-align: center;
+}
+
+.card-sub {
+    width: 320px;
+    height: 40px;
+    font-size: 30px;
+    color: #D1D5DB;
+    text-align: center;
+    margin-top: 4px;
+}
+
+.sync-pill {
+    width: 290px;
+    height: 46px;
+    margin-top: 8px;
+    border-radius: 23px;
+    background-color: #0F172A;
+    justify-content: center;
+    align-items: center;
+}
+
+.sync-text {
+    width: 270px;
+    height: 40px;
+    font-size: 30px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.soc-track {
+    width: 268px;
+    height: 14px;
+    border-radius: 7px;
+    background-color: #1F2937;
+    flex-direction: row;
+    align-items: center;
+}
+
+.soc-fill {
+    width: 134px;
+    height: 14px;
+    border-radius: 7px;
+    background-color: #34D399;
+}
+
+.soc-val {
+    width: 320px;
+    height: 50px;
+    margin-top: 6px;
+    font-size: 38px;
+    color: #34D399;
+    text-align: center;
+}
+
+.hero-val {
+    width: 340px;
+    height: 54px;
+    margin-top: 6px;
+    font-size: 38px;
+    color: #34D399;
+    text-align: center;
+}
+
+.detail-sub {
+    width: 340px;
+    height: 40px;
+    margin-top: 4px;
+    font-size: 30px;
+    color: #E5E7EB;
+    text-align: center;
+}
+
+.chart-box {
+    width: 340px;
+    height: 130px;
+    margin-top: 10px;
+    border-radius: 18px;
+    background-color: #111827;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+}
+
+.y-axis {
+    width: 48px;
+    height: 120px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+}
+
+.y-lbl-top {
+    width: 46px;
+    height: 26px;
+    margin-top: 17px;
+    font-size: 22px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.y-lbl {
+    width: 46px;
+    height: 26px;
+    margin-top: 4px;
+    font-size: 22px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.y-line {
+    width: 2px;
+    height: 120px;
+    background-color: #374151;
+}
+
+.bar-col {
+    width: 52px;
+    height: 120px;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+}
+
+.bar-fg {
+    width: 34px;
+    height: 50px;
+    border-radius: 8px;
+    background-color: #34D399;
+}
+
+.soc-track-lg {
+    width: 280px;
+    height: 16px;
+    margin-top: 6px;
+    border-radius: 8px;
+    background-color: #1F2937;
+    flex-direction: row;
+    align-items: center;
+}
+
+.soc-fill-lg {
+    width: 140px;
+    height: 16px;
+    border-radius: 8px;
+    background-color: #34D399;
+}
+
+.metric-box {
+    width: 350px;
+    height: 176px;
+    margin-top: 10px;
+    border-radius: 24px;
+    background-color: #111827;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+}
+
+.metric-main {
+    width: 330px;
+    height: 40px;
+    font-size: 30px;
+    color: #F9FAFB;
+    text-align: center;
+}
+
+.btn-row {
+    width: 280px;
+    height: 56px;
+    margin-top: 12px;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.btn-sync {
+    width: 132px;
+    height: 52px;
+    border-radius: 26px;
+    background-color: #1D4ED8;
+    justify-content: center;
+    align-items: center;
+}
+
+.btn-back {
+    width: 132px;
+    height: 52px;
+    border-radius: 26px;
+    background-color: #1F2937;
+    justify-content: center;
+    align-items: center;
+}
+
+.btn-label {
+    width: 124px;
+    height: 40px;
+    font-size: 30px;
+    color: #FFFFFF;
+    text-align: center;
+}
+
+.curve-head {
+    width: 280px;
+    height: 50px;
+    margin-top: 34px;
+    justify-content: center;
+    align-items: center;
+}
+
+.curve-val {
+    width: 280px;
+    height: 46px;
+    font-size: 36px;
+    color: #34D399;
+    text-align: center;
+}
+
+.curve-box {
+    width: 374px;
+    height: 224px;
+    margin-top: 8px;
+    border-radius: 20px;
+    background-color: #111827;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+}
+
+.y-axis-lg {
+    width: 48px;
+    height: 204px;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.y-lbl-lg {
+    width: 46px;
+    height: 28px;
+    font-size: 22px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.y-line-lg {
+    width: 2px;
+    height: 204px;
+    background-color: #374151;
+}
+
+.c-col {
+    width: 24px;
+    height: 204px;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+}
+
+.c-bar {
+    width: 14px;
+    height: 16px;
+    border-radius: 5px;
+    background-color: #34D399;
+}
+
+.x-axis {
+    width: 320px;
+    height: 36px;
+    margin-top: 8px;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.x-lbl {
+    width: 72px;
+    height: 30px;
+    font-size: 22px;
+    color: #9CA3AF;
+    text-align: center;
+}

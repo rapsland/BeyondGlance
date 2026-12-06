@@ -253,7 +253,13 @@ data class HubState(
     val btLostRemindEnabled: Boolean = false,
     val isPhoneRinging: Boolean = false,
     val notificationsForwardedCount: Int = 0,
-    val watchPushIntervalSeconds: Int = 60,
+    val watchPushIntervalSeconds: Int = 0,
+    val appLanguage: String = "auto",
+    val autoReconnectEnabled: Boolean = true,
+    val libreAppEnabled: Boolean = true,
+    val marstekAppEnabled: Boolean = true,
+    val libreSyncIntervalMinutes: Int = 20,
+    val marstekSyncIntervalMinutes: Int = 30,
     val lastWatchAddress: String = "",
     val lastWatchName: String = ""
 ) {

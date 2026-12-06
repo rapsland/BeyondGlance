@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -110,6 +111,20 @@ class MainActivity : ComponentActivity() {
             BeyondGlanceTheme {
                 BeyondGlanceWatchRoot(app = app)
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val app = application as BeyondGlanceApp
+        val hasBt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        if (hasBt) {
+            WatchBridgeService.start(this)
+            app.bleManager.connectOnForeground()
         }
     }
 
@@ -161,7 +176,36 @@ enum class Screen(val title: String) {
     CONNECTION("Verbindung & Kopplung"),
     INSTALLER("Uhr-Apps & Zifferblätter"),
     LOG("Protokoll"),
-    ABOUT("Über")
+    ABOUT("Über"),
+    LANGUAGE("Sprache")
+}
+
+private fun Screen.localizedTitle(s: AppStrings): String = when (this) {
+    Screen.SLEEP -> s.screenSleep
+    Screen.ACTIVITY -> s.screenActivity
+    Screen.HEART -> s.screenHeart
+    Screen.SPO2_TEMP -> s.screenSpo2Temp
+    Screen.STRESS -> s.screenStress
+    Screen.WORKOUT_DETAIL -> s.screenWorkoutDetail
+    Screen.LIBRE -> s.screenLibre
+    Screen.MARSTEK -> s.screenMarstek
+    Screen.NOTIFICATIONS -> s.screenNotifications
+    Screen.HEALTH_MONITORING -> s.screenHealthMonitoring
+    Screen.WEATHER -> s.screenWeather
+    Screen.WATCH_APP -> s.screenWatchApps
+    Screen.ALARMS -> s.screenAlarms
+    Screen.DND_GESTURES -> s.screenDndGestures
+    Screen.FIND_DEVICE -> s.screenFindDevice
+    Screen.MUSIC -> s.screenMusic
+    Screen.CONTACTS -> s.screenContacts
+    Screen.QUICK_REPLIES -> s.screenQuickReplies
+    Screen.FIRMWARE -> s.screenFirmware
+    Screen.CONNECTION -> s.screenConnection
+    Screen.INSTALLER -> s.screenInstaller
+    Screen.LOG -> s.screenLog
+    Screen.ABOUT -> s.screenAbout
+    Screen.LANGUAGE -> s.screenLanguage
+    else -> title
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -177,25 +221,27 @@ private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
         screen = null
     }
 
+    val strings = remember(hubState.appLanguage) { resolveStrings(hubState.appLanguage) }
     val tabs = listOf(
-        "Gesundheit" to Icons.Default.Favorite,
-        "Training" to Icons.AutoMirrored.Filled.DirectionsRun,
-        "Geräte" to Icons.Default.Watch,
-        "Ich" to Icons.Default.Person
+        strings.tabHealth to Icons.Default.Favorite,
+        strings.tabWorkouts to Icons.AutoMirrored.Filled.DirectionsRun,
+        strings.tabDevice to Icons.Default.Watch,
+        strings.tabMe to Icons.Default.Person
     )
 
     val activeScreen = screen
+    CompositionLocalProvider(LocalStrings provides strings) {
     Scaffold(
         topBar = {
             if (activeScreen != null) {
                 TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = { screen = null }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
                     title = {
-                        Text(activeScreen.title, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(activeScreen.localizedTitle(strings), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B1220))
                 )
@@ -206,9 +252,9 @@ private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
                             Text(tabs[selectedTab].first, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Text(
                                 text = if (bleState.isPaired) {
-                                    "Verbunden: ${bleState.connectedName ?: "GT 2 Pro"}"
+                                    "${strings.connected}: ${bleState.connectedName ?: "GT 2 Pro"}"
                                 } else {
-                                    "v${BuildConfig.VERSION_NAME} · ${bleState.pairingStage.labelDe}"
+                                    "v${BuildConfig.VERSION_NAME} · ${if (bleState.isConnecting) strings.connecting else strings.disconnected}"
                                 },
                                 fontSize = 12.sp,
                                 color = if (bleState.isPaired) Color(0xFF34D399) else Color(0xFF9CA3AF)
@@ -301,18 +347,20 @@ private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
                     Screen.INSTALLER -> InstallerTab(bleState, app.bleManager)
                     Screen.LOG -> LogTab(bleState, app.bleManager)
                     Screen.ABOUT -> AboutScreen()
+                    Screen.LANGUAGE -> LanguageScreen(hubState, app.hubStore)
                     null -> when (selectedTab) {
                         0 -> HealthHomeTab(hubState, bleState, onOpen = { screen = it })
                         1 -> TrainingTab(hubState, bleState, app.bleManager, onSelectWorkout = {
                             selectedWorkout = it
                             screen = Screen.WORKOUT_DETAIL
                         })
-                        2 -> DevicesTab(hubState, bleState, app.bleManager, onOpen = { screen = it })
-                        3 -> MeTab(onOpen = { screen = it })
+                        2 -> DevicesTab(hubState, bleState, app.hubStore, app.bleManager, onOpen = { screen = it })
+                        3 -> MeTab(hubState, onOpen = { screen = it })
                     }
                 }
             }
         }
+    }
     }
 }
 
@@ -428,7 +476,8 @@ internal fun WatchTab(ble: BleUiState, bleManager: HuaweiBleManager) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("Verbindungsstatus", fontWeight = FontWeight.Bold)
+                    val strings = LocalStrings.current
+                Text(strings.connectionStatusTitle, fontWeight = FontWeight.Bold)
                     ble.batteryLevel?.let { lvl ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.BatteryStd, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(18.dp))
@@ -743,6 +792,7 @@ internal fun InstallerTab(ble: BleUiState, bleManager: HuaweiBleManager) {
 @Composable
 internal fun LogTab(ble: BleUiState, bleManager: HuaweiBleManager) {
     val context = LocalContext.current
+    val strings = LocalStrings.current
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
@@ -752,10 +802,10 @@ internal fun LogTab(ble: BleUiState, bleManager: HuaweiBleManager) {
                 },
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Log kopieren")
+                Text(strings.copyLog)
             }
             OutlinedButton(onClick = { bleManager.clearLogs() }, modifier = Modifier.weight(1f)) {
-                Text("Leeren")
+                Text(strings.clearLog)
             }
         }
         LazyColumn(

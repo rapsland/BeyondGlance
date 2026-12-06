@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -90,6 +92,7 @@ import de.rapsland.huaweiwatch.data.HubState
 import de.rapsland.huaweiwatch.data.HubStore
 import de.rapsland.huaweiwatch.data.NotificationAppEntry
 import de.rapsland.huaweiwatch.data.NotificationAppRepository
+import de.rapsland.huaweiwatch.protocol.WatchBinParser
 import de.rapsland.huaweiwatch.service.WatchNotificationListenerService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -102,10 +105,12 @@ import kotlin.math.roundToInt
 internal fun DevicesTab(
     hub: HubState,
     ble: BleUiState,
+    store: HubStore,
     bleManager: HuaweiBleManager,
     onOpen: (Screen) -> Unit
 ) {
     val context = LocalContext.current
+    val strings = LocalStrings.current
     val apps by produceState<List<NotificationAppEntry>?>(null, hub.seenNotificationPackages.size) {
         value = withContext(Dispatchers.IO) {
             NotificationAppRepository.load(context, hub.seenNotificationPackages)
@@ -160,7 +165,7 @@ internal fun DevicesTab(
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = if (ble.isPaired) "Verbunden" else "Getrennt",
+                                text = if (ble.isPaired) strings.connected else strings.disconnected,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (ble.isPaired) Color(0xFF34D399) else Color(0xFF9CA3AF)
@@ -184,13 +189,39 @@ internal fun DevicesTab(
                         onClick = { bleManager.connectLastWatchIfPossible() },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Verbinden")
+                        Text(strings.connect)
+                    }
+                }
+                HorizontalDivider(color = Color(0xFF1F2937))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { bleManager.setAutoReconnectEnabled(!hub.autoReconnectEnabled) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = hub.autoReconnectEnabled,
+                        onCheckedChange = { bleManager.setAutoReconnectEnabled(it) }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            strings.autoReconnectTitle,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFF9FAFB)
+                        )
+                        Text(
+                            strings.autoReconnectSubtitle,
+                            fontSize = 12.sp,
+                            color = Color(0xFF9CA3AF)
+                        )
                     }
                 }
             }
         }
 
-        SectionHeader("GERÄTE-EINSTELLUNGEN")
+        SectionHeader(strings.deviceSettingsHeader)
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
             shape = RoundedCornerShape(16.dp)
@@ -198,7 +229,7 @@ internal fun DevicesTab(
             Column {
                 MenuRow(
                     icon = Icons.Default.Notifications,
-                    title = "Benachrichtigungen",
+                    title = strings.notificationsTitle,
                     subtitle = notifySubtitle,
                     iconTint = Color(0xFF38BDF8),
                     onClick = { onOpen(Screen.NOTIFICATIONS) }
@@ -206,7 +237,7 @@ internal fun DevicesTab(
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.Favorite,
-                    title = "Gesundheitsüberwachung",
+                    title = strings.healthMonitoringTitle,
                     subtitle = "TruSleep, 24h-Puls, Auto-SpO2 & Stress",
                     iconTint = Color(0xFFF87171),
                     onClick = { onOpen(Screen.HEALTH_MONITORING) }
@@ -214,11 +245,11 @@ internal fun DevicesTab(
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.WbSunny,
-                    title = "Wetterbericht",
+                    title = strings.weatherTitle,
                     subtitle = if (!hub.weatherEnabled) {
-                        "Ausgeschaltet"
+                        strings.disabledLabel
                     } else if (hub.weatherUseGps) {
-                        "${hub.weather.city.ifBlank { "GPS" }} · Automatisch (GPS)"
+                        "${hub.weather.city.ifBlank { "GPS" }} · GPS"
                     } else {
                         "${hub.weatherCity} · Open-Meteo"
                     },
@@ -226,65 +257,69 @@ internal fun DevicesTab(
                     onClick = { onOpen(Screen.WEATHER) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
+                val watchAppsSub = buildList {
+                    if (hub.libreAppEnabled) add("Libre (${if (hub.libreSyncIntervalMinutes > 0) "${hub.libreSyncIntervalMinutes}m" else strings.manualOnly})")
+                    if (hub.marstekAppEnabled) add("Marstek (${if (hub.marstekSyncIntervalMinutes > 0) "${hub.marstekSyncIntervalMinutes}m" else strings.manualOnly})")
+                }.joinToString(" · ").ifBlank { strings.disabledLabel }
                 MenuRow(
                     icon = Icons.Default.Tune,
-                    title = "BeyondGlance Watch-App",
-                    subtitle = if (hub.watchPushIntervalSeconds <= 0) "Sende-Intervall: Aus (Manuell)" else "Sende-Intervall: ${hub.watchPushIntervalSeconds} s",
+                    title = strings.watchAppsMenuTitle,
+                    subtitle = watchAppsSub,
                     iconTint = Color(0xFF34D399),
                     onClick = { onOpen(Screen.WATCH_APP) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.Alarm,
-                    title = "Wecker",
-                    subtitle = "${hub.alarms.size}/5 Wecker konfiguriert",
+                    title = strings.alarmsTitle,
+                    subtitle = "${hub.alarms.size}/5",
                     iconTint = Color(0xFF38BDF8),
                     onClick = { onOpen(Screen.ALARMS) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.DoNotDisturbOn,
-                    title = "Nicht stören & Gesten",
-                    subtitle = if (hub.dndEnabled) "DND aktiv · Handgelenk heben" else "DND, Bewegung & BT-Warnung",
+                    title = strings.dndGesturesTitle,
+                    subtitle = if (hub.dndEnabled) "DND · ${strings.enabledLabel}" else "DND & Gestures",
                     iconTint = Color(0xFF818CF8),
                     onClick = { onOpen(Screen.DND_GESTURES) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.PhonelinkRing,
-                    title = "Gerät suchen",
-                    subtitle = "Uhr klingeln lassen / Telefon finden",
+                    title = strings.findDeviceTitle,
+                    subtitle = "GT 2 Pro / Phone",
                     iconTint = Color(0xFFFBBF24),
                     onClick = { onOpen(Screen.FIND_DEVICE) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.MusicNote,
-                    title = "Musik & Mediensteuerung",
-                    subtitle = ble.activeMediaTitle.ifBlank { "MP3-Upload & Medien-Bridge" },
+                    title = strings.musicTitle,
+                    subtitle = ble.activeMediaTitle.ifBlank { "MP3 & Media Bridge" },
                     iconTint = Color(0xFF34D399),
                     onClick = { onOpen(Screen.MUSIC) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.Contacts,
-                    title = "Favoriten-Kontakte",
-                    subtitle = "${hub.contacts.size}/10 Kontakte synchronisiert",
+                    title = strings.contactsTitle,
+                    subtitle = "${hub.contacts.size}/10",
                     iconTint = Color(0xFF60A5FA),
                     onClick = { onOpen(Screen.CONTACTS) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.AutoMirrored.Filled.Reply,
-                    title = "Schnellantworten",
-                    subtitle = "${hub.quickReplies.size} Vorlagen für WhatsApp/SMS",
+                    title = strings.quickRepliesTitle,
+                    subtitle = "${hub.quickReplies.size}",
                     iconTint = Color(0xFFA78BFA),
                     onClick = { onOpen(Screen.QUICK_REPLIES) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.Download,
-                    title = "Uhr-Apps & Zifferblätter",
+                    title = strings.installerTitle,
                     subtitle = "${ble.installedApps.size} Apps · ${ble.installedWatchFaces.size} Watchfaces",
                     iconTint = Color(0xFFA78BFA),
                     onClick = { onOpen(Screen.INSTALLER) }
@@ -292,30 +327,30 @@ internal fun DevicesTab(
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.SystemUpdate,
-                    title = "Firmware & Systeminfo",
-                    subtitle = ble.appPlatformText.ifBlank { "Hardware-Info & OTA-Hinweis" },
+                    title = strings.firmwareTitle,
+                    subtitle = ble.appPlatformText.ifBlank { "Hardware & System" },
                     iconTint = Color(0xFF9CA3AF),
                     onClick = { onOpen(Screen.FIRMWARE) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.Schedule,
-                    title = "Uhrzeit synchronisieren",
-                    subtitle = "Aktuelle Handy-Zeit & Zeitzone senden",
+                    title = strings.syncTimeTitle,
+                    subtitle = strings.syncTimeSubtitle,
                     iconTint = Color(0xFF60A5FA),
                     onClick = {
                         if (ble.isPaired) {
                             bleManager.syncWatchTimeNow()
-                            Toast.makeText(context, "Uhrzeit synchronisiert", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, strings.syncTimeTitle, Toast.LENGTH_SHORT).show()
                         } else {
-                            Toast.makeText(context, "Bitte zuerst GT 2 Pro verbinden", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, strings.connectWatchFirst, Toast.LENGTH_SHORT).show()
                         }
                     }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.Bluetooth,
-                    title = "Verbindung & Kopplung",
+                    title = strings.connectionTitle,
                     subtitle = ble.pairingStage.labelDe,
                     iconTint = Color(0xFF38BDF8),
                     onClick = { onOpen(Screen.CONNECTION) }
@@ -323,12 +358,12 @@ internal fun DevicesTab(
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
                     icon = Icons.Default.BluetoothDisabled,
-                    title = "Für Huawei Health freigeben",
-                    subtitle = "BLE-Verbindung & Auto-Reconnect pausieren",
+                    title = strings.releaseHealthTitle,
+                    subtitle = strings.releaseHealthSubtitle,
                     iconTint = Color(0xFFFBBF24),
                     onClick = {
                         bleManager.disconnectAndReleaseForHuaweiHealth()
-                        Toast.makeText(context, "GT 2 Pro für Huawei Health freigegeben", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, strings.releaseHealthTitle, Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -697,127 +732,6 @@ internal fun HealthMonitoringScreen(
 }
 
 @Composable
-internal fun WeatherSettingsScreen(
-    hub: HubState,
-    store: HubStore,
-    bleManager: HuaweiBleManager
-) {
-    val context = LocalContext.current
-    var cityInput by remember(hub.weatherCity) { mutableStateOf(hub.weatherCity) }
-    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
-    val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY) }
-    val locationPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val ok = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (ok) {
-            store.setWeatherUseGps(true)
-            bleManager.refreshAndPushWeather()
-        } else {
-            store.setWeatherUseGps(false)
-            Toast.makeText(context, "Standortberechtigung nicht erteilt", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Wetter-Sync (0x0F · Open-Meteo)", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
-                if (hub.weather.hasValue) {
-                    Text(
-                        "${hub.weather.city}: ${hub.weather.temperatureC}°C (Max ${hub.weather.highC}° / Min ${hub.weather.lowC}°)",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFF9FAFB)
-                    )
-                    Text(
-                        "Wind ${hub.weather.windKmh.roundToInt()} km/h · Vorhersage ${hub.weather.forecastDays.size} Tage · ${timeFmt.format(Date(hub.weather.updatedAtMs))}",
-                        fontSize = 12.sp,
-                        color = Color(0xFFD1D5DB)
-                    )
-                } else {
-                    Text("Noch kein Wetter abgerufen.", fontSize = 12.sp, color = Color(0xFF9CA3AF))
-                }
-                OutlinedTextField(
-                    value = cityInput,
-                    onValueChange = { cityInput = it },
-                    label = { Text("Stadt für Wetter-Sync (Fallback)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                SwitchRow(
-                    title = "Automatischer GPS-Standort",
-                    subtitle = "Ermittelt den aktuellen Standort automatisch statt fester Stadt",
-                    checked = hub.weatherUseGps,
-                    onCheckedChange = { enabled ->
-                        if (enabled) {
-                            val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                            val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                            if (hasFine || hasCoarse) {
-                                store.setWeatherUseGps(true)
-                                bleManager.refreshAndPushWeather()
-                            } else {
-                                locationPermLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION
-                                    )
-                                )
-                            }
-                        } else {
-                            store.setWeatherUseGps(false)
-                        }
-                    }
-                )
-                SwitchRow(
-                    title = "Automatischer Wetter-Sync",
-                    subtitle = "Aktualisiert regelmäßig Wetter & 7-Tage-Vorhersage auf der Uhr",
-                    checked = hub.weatherEnabled,
-                    onCheckedChange = { store.setWeatherEnabled(it) }
-                )
-                Button(
-                    onClick = {
-                        store.setWeatherCity(cityInput)
-                        bleManager.refreshAndPushWeather()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Wetter jetzt aktualisieren & senden")
-                }
-                Text(
-                    "Quelle: Open-Meteo (kostenlos, ohne Konto)",
-                    fontSize = 11.sp,
-                    color = Color(0xFF9CA3AF)
-                )
-            }
-        }
-
-        if (hub.weather.forecastDays.isNotEmpty()) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Vorhersage", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
-                    hub.weather.forecastDays.forEach { day ->
-                        val dateStr = dateFmt.format(Date(day.timestampSec * 1000L))
-                        Text(
-                            "$dateStr: Max ${day.highC}°C / Min ${day.lowC}°C",
-                            fontSize = 13.sp,
-                            color = Color(0xFFD1D5DB)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun WatchAppSettingsScreen(
     hub: HubState,
     ble: BleUiState,
@@ -826,6 +740,12 @@ internal fun WatchAppSettingsScreen(
     app: BeyondGlanceApp
 ) {
     val context = LocalContext.current
+    val strings = LocalStrings.current
+    val libreBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE }
+    val marstekBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE }
+    val libreInstalled = ble.installedApps.any { it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE }
+    val marstekInstalled = ble.installedApps.any { it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -840,56 +760,134 @@ internal fun WatchAppSettingsScreen(
                 onClick = { bleManager.requestSourceAppRefresh(forceNetwork = true) },
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Apps abfragen")
+                Text(strings.queryApps)
             }
             Button(
                 onClick = {
                     if (ble.isPaired) {
                         bleManager.pushSnapshotToWatch(forceIfInactive = true)
                     } else {
-                        Toast.makeText(context, "Bitte zuerst GT 2 Pro verbinden", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, strings.connectWatchFirst, Toast.LENGTH_SHORT).show()
                     }
                 },
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color.Black)
             ) {
-                Text("An Uhr senden", fontWeight = FontWeight.Bold)
+                Text(strings.sendToWatch, fontWeight = FontWeight.Bold)
             }
         }
 
+        // Separate Watch Apps: Libre & Marstek (enable/disable + install + manual sync)
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("BeyondGlance Watch-App Sende-Intervall", fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (hub.watchPushIntervalSeconds <= 0) {
-                        "Aus: Keine automatischen P2P-Pings oder Pushes. Daten werden erst gesendet, wenn du die BeyondGlance-App auf der Uhr startest oder oben „An Uhr senden“ tippst."
-                    } else {
-                        "Aktiv: Automatischer P2P-Abgleich alle ${hub.watchPushIntervalSeconds} s (sobald die Watch-App geöffnet ist) sowie bei neuen Messwerten."
-                    },
-                    fontSize = 12.sp,
-                    color = Color(0xFF9CA3AF)
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(strings.watchAppsSectionTitle, fontWeight = FontWeight.SemiBold, color = Color(0xFFF9FAFB))
+
+                // Libre Watch App
+                SwitchRow(
+                    title = "${strings.libreAppTitle} (${if (libreInstalled) strings.installedLabel else strings.notInstalledLabel})",
+                    subtitle = String.format(strings.libreAppDesc, hub.libreSyncIntervalMinutes.coerceAtLeast(1)),
+                    checked = hub.libreAppEnabled,
+                    onCheckedChange = { store.setLibreAppEnabled(it) }
                 )
-                val presets = listOf(
-                    0 to "Aus (Manuell)",
-                    15 to "15 s",
-                    30 to "30 s",
-                    60 to "1 Min",
-                    300 to "5 Min",
-                    900 to "15 Min"
-                )
-                presets.chunked(3).forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            bleManager.requestLibreRefresh(forceNetwork = true)
+                            if (ble.isPaired) bleManager.pushSnapshotToWatch(forceIfInactive = true)
+                        },
+                        enabled = hub.libreAppEnabled,
+                        modifier = Modifier.weight(1f)
                     ) {
-                        rowItems.forEach { (sec, label) ->
-                            FilterChip(
-                                selected = hub.watchPushIntervalSeconds == sec,
-                                onClick = { store.setWatchPushIntervalSeconds(sec) },
-                                label = { Text(label, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
-                            )
+                        Text(strings.syncNow, maxLines = 1)
+                    }
+                    if (libreBin != null) {
+                        Button(
+                            onClick = { bleManager.installWatchApp(libreBin) },
+                            enabled = ble.isPaired && hub.libreAppEnabled,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(strings.installApp, maxLines = 1)
                         }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF1F2937))
+
+                // Marstek Watch App
+                SwitchRow(
+                    title = "${strings.marstekAppTitle} (${if (marstekInstalled) strings.installedLabel else strings.notInstalledLabel})",
+                    subtitle = strings.marstekAppDesc,
+                    checked = hub.marstekAppEnabled,
+                    onCheckedChange = { store.setMarstekAppEnabled(it) }
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            bleManager.requestMarstekRefresh(forceNetwork = true)
+                            if (ble.isPaired) bleManager.pushSnapshotToWatch(forceIfInactive = true)
+                        },
+                        enabled = hub.marstekAppEnabled,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(strings.syncNow, maxLines = 1)
+                    }
+                    if (marstekBin != null) {
+                        Button(
+                            onClick = { bleManager.installWatchApp(marstekBin) },
+                            enabled = ble.isPaired && hub.marstekAppEnabled,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(strings.installApp, maxLines = 1)
+                        }
+                    }
+                }
+
+                if (libreBin == null || marstekBin == null) {
+                    HorizontalDivider(color = Color(0xFF1F2937))
+                    Text(strings.profileHintTitle, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFBBF24))
+                    Text(strings.profileHintBody, fontSize = 11.sp, color = Color(0xFF9CA3AF))
+                }
+            }
+        }
+
+        // Power & Sync Optimization (Libre 20m / instant on open; Marstek 30m / manual)
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(strings.powerSectionTitle, fontWeight = FontWeight.SemiBold, color = Color(0xFF34D399))
+                Text(strings.powerSectionDesc, fontSize = 12.sp, color = Color(0xFF9CA3AF))
+
+                Text(strings.libreIntervalLabel, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF9FAFB))
+                val librePresets = listOf(
+                    0 to strings.manualOnly,
+                    10 to String.format(strings.everyMinutes, 10),
+                    20 to String.format(strings.everyMinutes, 20),
+                    30 to String.format(strings.everyMinutes, 30)
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    librePresets.forEach { (mins, label) ->
+                        FilterChip(
+                            selected = hub.libreSyncIntervalMinutes == mins,
+                            onClick = { store.setLibreSyncIntervalMinutes(mins) },
+                            label = { Text(label, maxLines = 1, fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Text(strings.marstekIntervalLabel, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF9FAFB))
+                val marstekPresets = listOf(
+                    0 to strings.manualOnly,
+                    30 to String.format(strings.everyMinutes, 30),
+                    60 to String.format(strings.everyMinutes, 60)
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    marstekPresets.forEach { (mins, label) ->
+                        FilterChip(
+                            selected = hub.marstekSyncIntervalMinutes == mins,
+                            onClick = { store.setMarstekSyncIntervalMinutes(mins) },
+                            label = { Text(label, maxLines = 1, fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }

@@ -1,0 +1,59 @@
+<div class="screen" onswipe="onSwipe">
+    <div class="page" if="{{view == 'main'}}">
+        <text class="dots" onclick="openChart">Libre</text>
+
+        <text class="hero-val" style="color: {{bgColor}};">{{bgVal}} {{bgTrend}}</text>
+        <text class="detail-sub">{{bgDelta}} mg/dL | {{bgAge}}</text>
+
+        <div class="chart-box" onclick="openChart">
+            <div class="y-axis">
+                <text class="y-lbl-top">150</text>
+                <text class="y-lbl">100</text>
+                <text class="y-lbl">50</text>
+            </div>
+            <div class="y-line"></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b0h}}; background-color: {{b0c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b1h}}; background-color: {{b1c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b2h}}; background-color: {{b2c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b3h}}; background-color: {{b3c}};"></div></div>
+            <div class="bar-col"><div class="bar-fg" style="height: {{b4h}}; background-color: {{b4c}};"></div></div>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text">{{syncText}}</text>
+        </div>
+    </div>
+
+    <div class="page" if="{{view == 'chart'}}">
+        <div class="curve-head" onclick="openMain">
+            <text class="curve-val" style="color: {{bgColor}};">{{bgVal}} {{bgTrend}}</text>
+        </div>
+
+        <div class="curve-box" onclick="openMain">
+            <div class="y-axis-lg">
+                <text class="y-lbl-lg">250</text>
+                <text class="y-lbl-lg">150</text>
+                <text class="y-lbl-lg">70</text>
+            </div>
+            <div class="y-line-lg"></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c0h}}; background-color: {{c0c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c1h}}; background-color: {{c1c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c2h}}; background-color: {{c2c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c3h}}; background-color: {{c3c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c4h}}; background-color: {{c4c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c5h}}; background-color: {{c5c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c6h}}; background-color: {{c6c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c7h}}; background-color: {{c7c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c8h}}; background-color: {{c8c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c9h}}; background-color: {{c9c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c10h}}; background-color: {{c10c}};"></div></div>
+            <div class="c-col"><div class="c-bar" style="height: {{c11h}}; background-color: {{c11c}};"></div></div>
+        </div>
+
+        <div class="x-axis">
+            <text class="x-lbl">-3h</text>
+            <text class="x-lbl">-1.5h</text>
+            <text class="x-lbl">0m</text>
+        </div>
+    </div>
+</div>

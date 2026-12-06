@@ -1,0 +1,21 @@
+<div class="screen">
+    <div class="page">
+        <text class="dots">Marstek</text>
+
+        <text class="hero-val" style="color: {{socColor}};">{{socText}}</text>
+        <div class="soc-track-lg">
+            <div class="soc-fill-lg" style="width: {{socBarW}}; background-color: {{socColor}};"></div>
+        </div>
+
+        <div class="metric-box">
+            <text class="metric-main">{{pvLine}}</text>
+            <text class="metric-main">{{outLine}}</text>
+            <text class="metric-main">{{gridLine}}</text>
+            <text class="metric-main">{{dailyLine}}</text>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text">{{syncText}}</text>
+        </div>
+    </div>
+</div>

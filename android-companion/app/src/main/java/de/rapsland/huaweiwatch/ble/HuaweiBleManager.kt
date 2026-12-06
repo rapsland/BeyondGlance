@@ -13,8 +13,10 @@ import android.bluetooth.BluetoothSocket
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
@@ -48,6 +50,7 @@ import de.rapsland.huaweiwatch.protocol.WatchWorkouts
 import de.rapsland.huaweiwatch.service.PhoneRinger
 import de.rapsland.huaweiwatch.service.WatchNotificationListenerService
 import de.rapsland.huaweiwatch.service.WeatherProvider
+import de.rapsland.huaweiwatch.ui.resolveStrings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +64,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -101,6 +106,7 @@ data class BleUiState(
     val uploadProgress: Double? = null,
     val installStatusText: String = "",
     val bundledApp: ParsedWatchBin? = null,
+    val bundledApps: List<ParsedWatchBin> = emptyList(),
     val selectedApp: ParsedWatchBin? = null,
     val installedWatchFaces: List<WatchFaceService.InstalledFace> = emptyList(),
     val bundledWatchFaces: List<String> = emptyList(),
@@ -120,6 +126,9 @@ class HuaweiBleManager(
     securePrefs: SecurePrefs
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var lastFullHealthSyncMs: Long = 0L
+
     private val writeMutex = Mutex()
     private val p2pMutex = Mutex()
     private var presenceJob: Job? = null
@@ -200,22 +209,84 @@ class HuaweiBleManager(
         loadBundledWatchApp()
         loadBundledWatchFaces()
         refreshBondedDevices()
+        registerBluetoothReceivers()
+    }
+
+    private fun registerBluetoothReceivers() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                        val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                        refreshBluetoothState()
+                        if (state == BluetoothAdapter.STATE_ON &&
+                            hubStore.state.value.autoReconnectEnabled &&
+                            !manualReleaseForHuaweiHealth &&
+                            !session.isPaired
+                        ) {
+                            appendLog(LogKind.INFO, "Bluetooth aktiv — starte Auto-Reconnect")
+                            scheduleAutoReconnect()
+                        }
+                    }
+                    BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                        val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                        }
+                        val lastAddr = hubStore.state.value.lastWatchAddress
+                        if (dev != null &&
+                            lastAddr.isNotBlank() &&
+                            dev.address.equals(lastAddr, ignoreCase = true) &&
+                            hubStore.state.value.autoReconnectEnabled &&
+                            !manualReleaseForHuaweiHealth &&
+                            !session.isPaired &&
+                            !_uiState.value.isConnecting
+                        ) {
+                            appendLog(LogKind.INFO, "Watch in Reichweite (ACL) — verbinde…")
+                            connectLastWatchIfPossible()
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+        }
     }
 
     fun loadBundledWatchApp() {
         runCatching {
-            val names = context.assets.list("").orEmpty()
-            val binName = names.firstOrNull { it.endsWith(".bin", ignoreCase = true) } ?: return
-            val bytes = context.assets.open(binName).use { it.readBytes() }
-            val parsed = WatchBinParser.parseBin(bytes, binName)
-            if (parsed != null) {
+            val names = context.assets.list("")
+                .orEmpty()
+                .filter { it.endsWith(".bin", ignoreCase = true) }
+                .sorted()
+            val parsedList = names.mapNotNull { binName ->
+                runCatching {
+                    val bytes = context.assets.open(binName).use { it.readBytes() }
+                    WatchBinParser.parseBin(bytes, binName)
+                }.getOrNull()
+            }
+            for (parsed in parsedList) {
                 parsed.fingerprint?.let { knownFingerprints[parsed.packageName] = it }
-                _uiState.value = _uiState.value.copy(
-                    bundledApp = parsed,
-                    selectedApp = _uiState.value.selectedApp ?: parsed
-                )
                 appendLog(LogKind.INFO, "Gebündelte Watch-App geladen: ${parsed.appName} (${parsed.packageName})")
             }
+            val primary = parsedList.firstOrNull { it.packageName == WatchBinParser.DEFAULT_WATCH_PACKAGE }
+                ?: parsedList.firstOrNull()
+            _uiState.value = _uiState.value.copy(
+                bundledApp = primary,
+                bundledApps = parsedList,
+                selectedApp = _uiState.value.selectedApp ?: primary
+            )
         }
     }
 
@@ -358,9 +429,12 @@ class HuaweiBleManager(
         _uiState.value = _uiState.value.copy(isScanning = false)
     }
 
-    fun connectAndPair(watch: DiscoveredWatch) {
+    fun connectAndPair(watch: DiscoveredWatch, fromAutoReconnect: Boolean = false) {
         manualReleaseForHuaweiHealth = false
-        reconnectJob?.cancel()
+        if (!fromAutoReconnect) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+        }
         stopScan()
         disconnectInternal(keepKeys = true)
         _uiState.value = _uiState.value.copy(
@@ -373,16 +447,33 @@ class HuaweiBleManager(
         hubStore.saveLastWatch(watch.address, watch.name)
         appendLog(LogKind.INFO, "Verbinde mit ${watch.name} (${watch.address})…")
 
-        if (watch.isBonded || watch.device.type != BluetoothDevice.DEVICE_TYPE_LE) {
-            connectJob = scope.launch {
-                val sppOk = tryConnectSpp(watch)
-                if (!sppOk && isActive) {
+        connectJob = scope.launch {
+            val trySpp = watch.isBonded || watch.device.type != BluetoothDevice.DEVICE_TYPE_LE
+            val sppOk = if (trySpp) tryConnectSpp(watch) else false
+            if (!sppOk && isActive) {
+                if (trySpp) {
                     appendLog(LogKind.INFO, "SPP nicht verfügbar — versuche BLE GATT…")
-                    gatt = watch.device.connectGatt(context, false, createGattCallback(watch), BluetoothDevice.TRANSPORT_LE)
+                }
+                val gattConn = watch.device.connectGatt(context, false, createGattCallback(watch), BluetoothDevice.TRANSPORT_LE)
+                gatt = gattConn
+                if (gattConn == null) {
+                    appendLog(LogKind.ERROR, "GATT-Start fehlgeschlagen")
+                    disconnectInternal(keepKeys = true)
+                    if (!manualReleaseForHuaweiHealth) {
+                        scheduleAutoReconnect()
+                    }
+                    return@launch
+                }
+                // Guard against hanging GATT connect when watch is out of range
+                delay(20_000L)
+                if (isActive && _uiState.value.isConnecting && !session.isPaired) {
+                    appendLog(LogKind.INFO, "Verbindungs-Timeout (Uhr außer Reichweite)")
+                    disconnectInternal(keepKeys = true)
+                    if (!manualReleaseForHuaweiHealth) {
+                        scheduleAutoReconnect()
+                    }
                 }
             }
-        } else {
-            gatt = watch.device.connectGatt(context, false, createGattCallback(watch), BluetoothDevice.TRANSPORT_LE)
         }
     }
 
@@ -394,19 +485,27 @@ class HuaweiBleManager(
         )
         for (factory in candidates) {
             val socket = runCatching { factory() }.getOrNull() ?: continue
-            val connected = runCatching {
-                socket.connect()
-                true
-            }.onFailure { err ->
-                runCatching { socket.close() }
-                appendLog(LogKind.INFO, "SPP-Versuch: ${err.message}")
-            }.getOrDefault(false)
+            val connected = withContext(Dispatchers.IO) {
+                withTimeoutOrNull(8_000L) {
+                    runCatching {
+                        socket.connect()
+                        true
+                    }.onFailure { err ->
+                        runCatching { socket.close() }
+                        appendLog(LogKind.INFO, "SPP-Versuch: ${err.message}")
+                    }.getOrDefault(false)
+                } ?: run {
+                    runCatching { socket.close() }
+                    appendLog(LogKind.INFO, "SPP-Timeout")
+                    false
+                }
+            }
 
             if (connected) {
                 rfcommSocket = socket
                 negotiatedMtu = 247
                 appendLog(LogKind.SUCCESS, "Bluetooth Classic SPP verbunden!")
-                rfcommReadJob = scope.launch {
+                rfcommReadJob = scope.launch(Dispatchers.IO) {
                     val buf = ByteArray(1024)
                     try {
                         val input = socket.inputStream
@@ -444,6 +543,16 @@ class HuaweiBleManager(
         connectAndPair(DiscoveredWatch(name, addr, null, dev.bondState == BluetoothDevice.BOND_BONDED, dev))
     }
 
+    fun connectOnForeground() {
+        if (manualReleaseForHuaweiHealth || _uiState.value.isPaired || _uiState.value.isConnecting) return
+        if (adapter?.isEnabled != true) return
+        if (hubStore.state.value.lastWatchAddress.isNotBlank()) {
+            connectLastWatchIfPossible()
+        } else {
+            autoConnectFirstHuaweiWatch()
+        }
+    }
+
     fun disconnectAndReleaseForHuaweiHealth() {
         manualReleaseForHuaweiHealth = true
         reconnectJob?.cancel()
@@ -462,25 +571,50 @@ class HuaweiBleManager(
         appendLog(LogKind.INFO, "Gespeicherte Pairing-Schlüssel gelöscht")
     }
 
+    fun setAutoReconnectEnabled(enabled: Boolean) {
+        hubStore.setAutoReconnectEnabled(enabled)
+        if (!enabled) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+        } else if (!session.isPaired && !_uiState.value.isConnecting && !manualReleaseForHuaweiHealth) {
+            scheduleAutoReconnect()
+        }
+    }
+
     private fun scheduleAutoReconnect() {
-        if (manualReleaseForHuaweiHealth) return
+        if (manualReleaseForHuaweiHealth || !hubStore.state.value.autoReconnectEnabled) return
         val targetAddr = hubStore.state.value.lastWatchAddress
         if (targetAddr.isBlank()) return
-        reconnectJob?.cancel()
+        if (reconnectJob?.isActive == true) return
         reconnectJob = scope.launch {
-            val delays = longArrayOf(5_000L, 10_000L, 20_000L, 40_000L, 60_000L)
+            val delays = longArrayOf(5_000L, 15_000L, 30_000L, 120_000L, 300_000L)
             var attempt = 0
-            while (isActive && !manualReleaseForHuaweiHealth && !session.isPaired && !_uiState.value.isConnecting) {
+            while (isActive && !manualReleaseForHuaweiHealth && hubStore.state.value.autoReconnectEnabled && !session.isPaired) {
+                if (_uiState.value.isConnecting) {
+                    delay(4_000L)
+                    continue
+                }
+                if (adapter?.isEnabled != true) {
+                    delay(10_000L)
+                    continue
+                }
                 val waitMs = delays[minOf(attempt, delays.lastIndex)]
-                appendLog(LogKind.INFO, "Auto-Reconnect in ${waitMs / 1000}s…")
+                appendLog(LogKind.INFO, "Auto-Reconnect #${attempt + 1} in ${waitMs / 1000}s…")
                 delay(waitMs)
-                if (!isActive || manualReleaseForHuaweiHealth || session.isPaired || _uiState.value.isConnecting) break
-                val dev = runCatching { adapter?.getRemoteDevice(targetAddr) }.getOrNull() ?: break
-                val name = runCatching { dev.name }.getOrNull() ?: hubStore.state.value.lastWatchName.ifBlank { targetAddr }
-                connectAndPair(DiscoveredWatch(name, targetAddr, null, dev.bondState == BluetoothDevice.BOND_BONDED, dev))
+                if (!isActive || manualReleaseForHuaweiHealth || !hubStore.state.value.autoReconnectEnabled || session.isPaired) break
+                if (_uiState.value.isConnecting) continue
+                val dev = runCatching { adapter?.getRemoteDevice(targetAddr) }.getOrNull()
+                if (dev != null) {
+                    val name = runCatching { dev.name }.getOrNull() ?: hubStore.state.value.lastWatchName.ifBlank { targetAddr }
+                    connectAndPair(
+                        DiscoveredWatch(name, targetAddr, null, dev.bondState == BluetoothDevice.BOND_BONDED, dev),
+                        fromAutoReconnect = true
+                    )
+                }
                 attempt++
-                break
+                delay(12_000L)
             }
+            reconnectJob = null
         }
     }
 
@@ -674,10 +808,25 @@ class HuaweiBleManager(
                 appPlatformText = platform,
                 installedApps = apps
             )
-            // Sync time, health, weather, watchfaces, and switches
+            // Notify watch on connect/reconnect when Auto-Reconnect is enabled
+            if (hubStore.state.value.autoReconnectEnabled) {
+                val strings = resolveStrings(hubStore.state.value.appLanguage)
+                runCatching {
+                    session.sendWatchNotification(
+                        title = strings.watchConnectedNotificationTitle,
+                        text = strings.watchConnectedNotificationBody,
+                        appId = WatchBinParser.PHONE_PACKAGE,
+                        sender = strings.watchConnectedNotificationTitle,
+                        vibrate = true
+                    )
+                }
+            }
+            // Sync time, health (delta if synced recently), weather, watchfaces, and switches
             runCatching { session.syncTime() }
             runCatching { session.consultWeatherCapabilities() }
-            refreshHealthFromWatchInternal()
+            val needFullHealth = hubStore.state.value.health.historyDays.isEmpty() ||
+                (System.currentTimeMillis() - lastFullHealthSyncMs >= 3L * 60L * 60_000L)
+            refreshHealthFromWatchInternal(fullHistory = needFullHealth)
             refreshAndPushWeatherInternal()
             refreshInstalledWatchFacesInternal()
             pushActiveMediaToWatchInternal()
@@ -690,6 +839,9 @@ class HuaweiBleManager(
         } catch (e: Exception) {
             appendLog(LogKind.ERROR, "Pairing fehlgeschlagen: ${e.message}")
             disconnectInternal(keepKeys = true)
+            if (!manualReleaseForHuaweiHealth && hubStore.state.value.autoReconnectEnabled) {
+                scheduleAutoReconnect()
+            }
         }
     }
 
@@ -776,18 +928,35 @@ class HuaweiBleManager(
         }
     }
 
+    fun isWatchAppRecentlyActive(windowMs: Long = 90_000L): Boolean =
+        lastWatchAppContactMs > 0L && (System.currentTimeMillis() - lastWatchAppContactMs) <= windowMs
+
     private fun handleWatchP2pMessage(sourcePkg: String, data: ByteArray) {
         lastWatchAppContactMs = System.currentTimeMillis()
         val text = data.toString(Charsets.UTF_8)
         appendLog(LogKind.RECEIVED, "⌚ P2P von $sourcePkg: $text")
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val appHint = json.optString("app", "").lowercase(Locale.ROOT)
         when (json.optString("t")) {
             "sync", "hello" -> {
                 val force = json.optInt("f", 0) == 1
                 scope.launch {
                     pushSnapshotToWatch(destinationPkg = sourcePkg, forceIfInactive = true)
                 }
-                requestSourceAppRefresh(forceNetwork = force)
+                when {
+                    sourcePkg == WatchBinParser.LIBRE_WATCH_PACKAGE || appHint == "libre" -> {
+                        // Libre opened on watch -> sync immediately
+                        requestLibreRefresh(forceNetwork = true)
+                    }
+                    sourcePkg == WatchBinParser.MARSTEK_WATCH_PACKAGE || appHint == "marstek" -> {
+                        requestMarstekRefresh(forceNetwork = force || true)
+                    }
+                    else -> {
+                        // Legacy combined BeyondGlance app
+                        if (hubStore.state.value.libreAppEnabled) requestLibreRefresh(forceNetwork = true)
+                        if (hubStore.state.value.marstekAppEnabled && force) requestMarstekRefresh(forceNetwork = true)
+                    }
+                }
             }
             "reply" -> {
                 val idx = json.optInt("idx", 0)
@@ -806,37 +975,78 @@ class HuaweiBleManager(
         }
     }
 
-    fun requestSourceAppRefresh(forceNetwork: Boolean) {
+    fun requestLibreRefresh(forceNetwork: Boolean) {
+        if (!hubStore.state.value.libreAppEnabled) return
         val libreIntent = Intent("com.libreglance.app.ACTION_WATCH_HUB_REQUEST").apply {
             setPackage("com.libreglance.app")
             putExtra("forceNetwork", forceNetwork)
         }
+        runCatching { context.sendBroadcast(libreIntent) }
+        appendLog(LogKind.INFO, "Sync-Anfrage an LibreGlance gesendet (force=$forceNetwork)")
+    }
+
+    fun requestMarstekRefresh(forceNetwork: Boolean) {
+        if (!hubStore.state.value.marstekAppEnabled) return
         val marstekIntent = Intent("de.rapsland.marstekbeyond.ACTION_WATCH_HUB_REQUEST").apply {
             setPackage("de.rapsland.marstekbeyond")
             putExtra("forceNetwork", forceNetwork)
         }
-        runCatching { context.sendBroadcast(libreIntent) }
         runCatching { context.sendBroadcast(marstekIntent) }
-        appendLog(LogKind.INFO, "Sync-Anfrage an LibreGlance & MarstekBeyond gesendet (force=$forceNetwork)")
+        appendLog(LogKind.INFO, "Sync-Anfrage an MarstekBeyond gesendet (force=$forceNetwork)")
+    }
+
+    fun requestSourceAppRefresh(forceNetwork: Boolean) {
+        val st = hubStore.state.value
+        if (st.libreAppEnabled) requestLibreRefresh(forceNetwork)
+        if (st.marstekAppEnabled) requestMarstekRefresh(forceNetwork)
     }
 
     private fun startPeriodicSourceRefreshLoop() {
         periodicRefreshJob?.cancel()
         periodicRefreshJob = scope.launch {
-            requestSourceAppRefresh(forceNetwork = false)
-            var cycle = 0
+            var lastLibreSyncMs = System.currentTimeMillis()
+            var lastMarstekSyncMs = System.currentTimeMillis()
+            var lastWeatherSyncMs = System.currentTimeMillis()
+            var lastHealthSyncMs = System.currentTimeMillis()
+            // Initial cached refresh on connect (no network burst)
+            if (hubStore.state.value.libreAppEnabled) requestLibreRefresh(forceNetwork = false)
+            if (hubStore.state.value.marstekAppEnabled && hubStore.state.value.marstekSyncIntervalMinutes > 0) {
+                requestMarstekRefresh(forceNetwork = false)
+            }
             while (session.isPaired) {
-                delay(15L * 60L * 1000L)
+                delay(5L * 60L * 1000L) // Power-optimized 5-minute scheduler tick
                 if (!session.isPaired) break
-                cycle++
-                requestSourceAppRefresh(forceNetwork = true)
-                refreshHealthFromWatchInternal()
-                if (cycle % 4 == 0) {
+                val now = System.currentTimeMillis()
+                val st = hubStore.state.value
+
+                // Libre: default every 20 min in background (or immediately when watch app is opened)
+                if (st.libreAppEnabled && st.libreSyncIntervalMinutes > 0) {
+                    val libreMs = st.libreSyncIntervalMinutes * 60_000L
+                    if (now - lastLibreSyncMs >= libreMs) {
+                        lastLibreSyncMs = now
+                        requestLibreRefresh(forceNetwork = true)
+                    }
+                }
+
+                // Marstek: default every 30 min (or 0 = manual only)
+                if (st.marstekAppEnabled && st.marstekSyncIntervalMinutes > 0) {
+                    val marstekMs = st.marstekSyncIntervalMinutes * 60_000L
+                    if (now - lastMarstekSyncMs >= marstekMs) {
+                        lastMarstekSyncMs = now
+                        requestMarstekRefresh(forceNetwork = true)
+                    }
+                }
+
+                // Weather: every 60 min
+                if (now - lastWeatherSyncMs >= 60L * 60_000L) {
+                    lastWeatherSyncMs = now
                     refreshAndPushWeatherInternal()
                 }
-                delay(8_000L)
-                if (session.isPaired && hubStore.state.value.watchPushIntervalSeconds > 0) {
-                    pushSnapshotToWatch(forceIfInactive = false)
+
+                // Health: lightweight delta sync every 3 hours (full history only on manual sync / initial connect)
+                if (now - lastHealthSyncMs >= 3L * 60L * 60_000L) {
+                    lastHealthSyncMs = now
+                    refreshHealthFromWatchInternal(fullHistory = false)
                 }
             }
         }
@@ -910,45 +1120,66 @@ class HuaweiBleManager(
     }
 
     fun pushSnapshotToWatch(
-        destinationPkg: String = _uiState.value.selectedApp?.packageName
-            ?: _uiState.value.bundledApp?.packageName
-            ?: WatchBinParser.DEFAULT_WATCH_PACKAGE,
+        destinationPkg: String? = null,
         forceIfInactive: Boolean = false
     ) {
         if (!session.isPaired) return
-
-        val fingerprint = knownFingerprints[destinationPkg]
-            ?: _uiState.value.selectedApp?.takeIf { it.packageName == destinationPkg }?.fingerprint
-            ?: _uiState.value.bundledApp?.takeIf { it.packageName == destinationPkg }?.fingerprint
-        if (fingerprint == null) {
-            if (forceIfInactive) {
-                appendLog(LogKind.INFO, "Kein Watch-App-Fingerprint für $destinationPkg vorhanden (bitte signierte .bin laden)")
+        val targets = if (destinationPkg != null) {
+            listOf(destinationPkg)
+        } else {
+            val st = hubStore.state.value
+            val installedPkgs = _uiState.value.installedApps.map { it.packageName }.toSet()
+            buildList {
+                if (st.libreAppEnabled && (WatchBinParser.LIBRE_WATCH_PACKAGE in knownFingerprints || WatchBinParser.LIBRE_WATCH_PACKAGE in installedPkgs)) {
+                    add(WatchBinParser.LIBRE_WATCH_PACKAGE)
+                }
+                if (st.marstekAppEnabled && (WatchBinParser.MARSTEK_WATCH_PACKAGE in knownFingerprints || WatchBinParser.MARSTEK_WATCH_PACKAGE in installedPkgs)) {
+                    add(WatchBinParser.MARSTEK_WATCH_PACKAGE)
+                }
+                if (isEmpty()) {
+                    add(
+                        _uiState.value.selectedApp?.packageName
+                            ?: _uiState.value.bundledApp?.packageName
+                            ?: WatchBinParser.DEFAULT_WATCH_PACKAGE
+                    )
+                }
             }
-            return
         }
 
         val payload = hubStore.buildWatchPayloadJson().toString()
         val bytes = payload.toByteArray(Charsets.UTF_8)
         scope.launch {
-            p2pMutex.withLock {
-                runCatching {
-                    val reply = session.p2p(
-                        kind = P2P.Kind.DATA,
-                        source = WatchBinParser.PHONE_PACKAGE,
-                        destination = destinationPkg,
-                        sourceFingerprint = WatchBinParser.PHONE_FINGERPRINT,
-                        destinationFingerprint = fingerprint,
-                        data = bytes,
-                        timeoutMs = 5_000L
-                    )
-                    if (reply.code == null || reply.code == P2P.Code.OK) {
-                        hubStore.recordWatchPush()
-                        appendLog(LogKind.SENT, "P2P -> Uhr (${bytes.size} B)")
-                    } else {
-                        appendLog(LogKind.INFO, "Uhr-App geschlossen oder Code 0x%X".format(reply.code))
+            for (pkg in targets) {
+                val fingerprint = knownFingerprints[pkg]
+                    ?: _uiState.value.bundledApps.firstOrNull { it.packageName == pkg }?.fingerprint
+                    ?: _uiState.value.selectedApp?.takeIf { it.packageName == pkg }?.fingerprint
+                    ?: _uiState.value.bundledApp?.takeIf { it.packageName == pkg }?.fingerprint
+                if (fingerprint == null) {
+                    if (forceIfInactive) {
+                        appendLog(LogKind.INFO, "Kein Watch-App-Fingerprint für $pkg vorhanden (bitte signierte .bin laden)")
                     }
-                }.onFailure { err ->
-                    appendLog(LogKind.INFO, "P2P nicht zugestellt: ${err.message}")
+                    continue
+                }
+                p2pMutex.withLock {
+                    runCatching {
+                        val reply = session.p2p(
+                            kind = P2P.Kind.DATA,
+                            source = WatchBinParser.PHONE_PACKAGE,
+                            destination = pkg,
+                            sourceFingerprint = WatchBinParser.PHONE_FINGERPRINT,
+                            destinationFingerprint = fingerprint,
+                            data = bytes,
+                            timeoutMs = 5_000L
+                        )
+                        if (reply.code == null || reply.code == P2P.Code.OK) {
+                            hubStore.recordWatchPush()
+                            appendLog(LogKind.SENT, "P2P -> $pkg (${bytes.size} B)")
+                        } else {
+                            appendLog(LogKind.INFO, "Uhr-App ($pkg) geschlossen oder Code 0x%X".format(reply.code))
+                        }
+                    }.onFailure { err ->
+                        appendLog(LogKind.INFO, "P2P nicht zugestellt ($pkg): ${err.message}")
+                    }
                 }
             }
         }
@@ -1046,22 +1277,35 @@ class HuaweiBleManager(
     fun refreshHealthFromWatch() {
         if (!session.isPaired) return
         scope.launch {
-            refreshHealthFromWatchInternal()
+            refreshHealthFromWatchInternal(fullHistory = true)
         }
     }
 
-    private suspend fun refreshHealthFromWatchInternal() {
+    private suspend fun refreshHealthFromWatchInternal(fullHistory: Boolean = true) {
         if (!session.isPaired) return
         val state = hubStore.state.value
         val health = session.fetchTodayHealth()
-        val detailed = runCatching { session.fetchHistoricalHealthDetailed(days = 7) }.getOrNull()
+        val detailed = runCatching {
+            session.fetchHistoricalHealthDetailed(days = if (fullHistory) 7 else 1)
+        }.getOrNull()
         val history = detailed?.daily.orEmpty()
-        val stressReadings = runCatching { session.fetchStressHistory(days = 7) }.getOrDefault(emptyList())
-        val workouts0x17 = runCatching { session.fetchWorkouts(days = 14) }.getOrDefault(emptyList())
-        val stateBin = if (state.coreSleepEnabled) {
+        val stressReadings = if (fullHistory) {
+            runCatching { session.fetchStressHistory(days = 7) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val workouts0x17 = if (fullHistory) {
+            runCatching { session.fetchWorkouts(days = 14) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val stateBin = if (fullHistory && state.coreSleepEnabled) {
             runCatching { session.pullTruSleepStateBin(days = 3) }.getOrDefault(ByteArray(0))
         } else {
             ByteArray(0)
+        }
+        if (fullHistory) {
+            lastFullHealthSyncMs = System.currentTimeMillis()
         }
         val stateSessions = TruSleepAnalyzer.parseStateBinSessions(stateBin)
         val stateByDate = stateSessions.associateBy { it.wakeDateIso }
@@ -1140,8 +1384,15 @@ class HuaweiBleManager(
                     source = w.source
                 )
             }
-        if (mergedWorkouts.isNotEmpty()) {
+        if (fullHistory && mergedWorkouts.isNotEmpty()) {
             hubStore.updateWorkouts(mergedWorkouts)
+        }
+        val mergedRecords = if (fullHistory) {
+            records
+        } else {
+            (records + state.health.historyDays.filter { old -> records.none { it.dateIso == old.dateIso } })
+                .sortedByDescending { it.dateIso }
+                .take(14)
         }
 
         val latestStateSession = stateSessions.firstOrNull()
@@ -1234,10 +1485,14 @@ class HuaweiBleManager(
                 )
             }
 
-            val latestStress = stressReadings.lastOrNull()?.score ?: 0
-            val avgStress = if (stressReadings.isNotEmpty()) stressReadings.map { it.score }.average().toInt() else 0
-            val stressSnapshots = stressReadings.takeLast(48).map { s ->
-                StressPointSnapshot(timestampSec = s.timestampSec, score = s.score, testType = s.testType)
+            val latestStress = stressReadings.lastOrNull()?.score ?: state.health.latestStressScore
+            val avgStress = if (stressReadings.isNotEmpty()) stressReadings.map { it.score }.average().toInt() else state.health.avgStressScore
+            val stressSnapshots = if (stressReadings.isNotEmpty()) {
+                stressReadings.takeLast(48).map { s ->
+                    StressPointSnapshot(timestampSec = s.timestampSec, score = s.score, testType = s.testType)
+                }
+            } else {
+                state.health.stressPoints
             }
 
             hubStore.updateHealth(
@@ -1266,7 +1521,7 @@ class HuaweiBleManager(
                     truSleepStateBytes = stateBin.size,
                     truSleepDataBytes = 0,
                     sleepSegments = sleepSegs,
-                    historyDays = records,
+                    historyDays = mergedRecords,
                     updatedAtMs = health?.updatedAtMs ?: System.currentTimeMillis()
                 )
             )

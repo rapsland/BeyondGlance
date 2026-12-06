@@ -1,0 +1,25 @@
+.container {
+    width: 454px;
+    height: 454px;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    background-color: #000000;
+}
+
+.title {
+    width: 380px;
+    height: 54px;
+    font-size: 38px;
+    color: #38BDF8;
+    text-align: center;
+}
+
+.subtitle {
+    width: 340px;
+    height: 44px;
+    font-size: 30px;
+    color: #9CA3AF;
+    text-align: center;
+    margin-top: 10px;
+}

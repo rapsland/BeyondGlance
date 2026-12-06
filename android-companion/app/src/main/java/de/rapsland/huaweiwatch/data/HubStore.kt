@@ -87,7 +87,13 @@ class HubStore(context: Context) {
             sedentaryReminderEnabled = prefs.getBoolean(KEY_SEDENTARY_REMINDER, false),
             btLostRemindEnabled = prefs.getBoolean(KEY_BT_LOST_REMIND, false),
             notificationsForwardedCount = prefs.getInt(KEY_NOTIFY_FORWARDED_COUNT, 0),
-            watchPushIntervalSeconds = prefs.getInt(KEY_WATCH_PUSH_INTERVAL_SEC, 60).coerceAtLeast(0),
+            watchPushIntervalSeconds = prefs.getInt(KEY_WATCH_PUSH_INTERVAL_SEC, 0).coerceAtLeast(0),
+            appLanguage = prefs.getString(KEY_APP_LANGUAGE, "auto").orEmpty().ifBlank { "auto" },
+            autoReconnectEnabled = prefs.getBoolean(KEY_AUTO_RECONNECT, true),
+            libreAppEnabled = prefs.getBoolean(KEY_LIBRE_APP_ENABLED, true),
+            marstekAppEnabled = prefs.getBoolean(KEY_MARSTEK_APP_ENABLED, true),
+            libreSyncIntervalMinutes = prefs.getInt(KEY_LIBRE_SYNC_MIN, 20).coerceAtLeast(0),
+            marstekSyncIntervalMinutes = prefs.getInt(KEY_MARSTEK_SYNC_MIN, 30).coerceAtLeast(0),
             lastWatchAddress = prefs.getString(KEY_LAST_WATCH_ADDR, "").orEmpty(),
             lastWatchName = prefs.getString(KEY_LAST_WATCH_NAME, "").orEmpty()
         )
@@ -289,6 +295,39 @@ class HubStore(context: Context) {
         _state.value = _state.value.copy(watchPushIntervalSeconds = clean)
     }
 
+    fun setAppLanguage(code: String) {
+        val clean = code.trim().lowercase(Locale.ROOT).ifBlank { "auto" }
+        prefs.edit().putString(KEY_APP_LANGUAGE, clean).apply()
+        _state.value = _state.value.copy(appLanguage = clean)
+    }
+
+    fun setAutoReconnectEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_RECONNECT, enabled).apply()
+        _state.value = _state.value.copy(autoReconnectEnabled = enabled)
+    }
+
+    fun setLibreAppEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIBRE_APP_ENABLED, enabled).apply()
+        _state.value = _state.value.copy(libreAppEnabled = enabled)
+    }
+
+    fun setMarstekAppEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MARSTEK_APP_ENABLED, enabled).apply()
+        _state.value = _state.value.copy(marstekAppEnabled = enabled)
+    }
+
+    fun setLibreSyncIntervalMinutes(minutes: Int) {
+        val clean = minutes.coerceAtLeast(0)
+        prefs.edit().putInt(KEY_LIBRE_SYNC_MIN, clean).apply()
+        _state.value = _state.value.copy(libreSyncIntervalMinutes = clean)
+    }
+
+    fun setMarstekSyncIntervalMinutes(minutes: Int) {
+        val clean = minutes.coerceAtLeast(0)
+        prefs.edit().putInt(KEY_MARSTEK_SYNC_MIN, clean).apply()
+        _state.value = _state.value.copy(marstekSyncIntervalMinutes = clean)
+    }
+
     fun incrementNotificationsForwarded() {
         val next = _state.value.notificationsForwardedCount + 1
         prefs.edit().putInt(KEY_NOTIFY_FORWARDED_COUNT, next).apply()
@@ -448,7 +487,7 @@ class HubStore(context: Context) {
         }
 
         val barsArr = JSONArray()
-        l.bars.takeLast(10).forEach { barsArr.put(it) }
+        l.bars.takeLast(12).forEach { barsArr.put(it) }
 
         val dailyKwh = String.format(Locale.US, "%.1f", m.dailyPvWh / 1000.0)
 
@@ -545,6 +584,12 @@ class HubStore(context: Context) {
         private const val KEY_CONTINUOUS_HR_ENABLED = "continuous_hr_enabled"
         private const val KEY_NOTIFY_FORWARDED_COUNT = "notify_forwarded_count"
         private const val KEY_WATCH_PUSH_INTERVAL_SEC = "watch_push_interval_sec"
+        private const val KEY_APP_LANGUAGE = "app_language"
+        private const val KEY_AUTO_RECONNECT = "auto_reconnect_enabled"
+        private const val KEY_LIBRE_APP_ENABLED = "libre_app_enabled"
+        private const val KEY_MARSTEK_APP_ENABLED = "marstek_app_enabled"
+        private const val KEY_LIBRE_SYNC_MIN = "libre_sync_interval_min"
+        private const val KEY_MARSTEK_SYNC_MIN = "marstek_sync_interval_min"
         private const val KEY_LAST_WATCH_ADDR = "last_watch_addr"
         private const val KEY_LAST_WATCH_NAME = "last_watch_name"
     }

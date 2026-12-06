@@ -50,6 +50,7 @@ internal fun HealthHomeTab(
         }
     }
 
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -61,9 +62,9 @@ internal fun HealthHomeTab(
 
         val distKm = String.format(Locale.GERMANY, "%.2f", hub.health.distanceMeters / 1000.0)
         MetricCard(
-            title = "Aktivität",
-            value = if (hub.health.hasValue) "${hub.health.steps} Schritte" else "-- Schritte",
-            subtitle = if (hub.health.hasValue) "${hub.health.caloriesKcal} kcal · $distKm km" else "Tageswerte von Uhr laden",
+            title = strings.activityTitle,
+            value = if (hub.health.hasValue) "${hub.health.steps} ${strings.stepsUnit}" else "-- ${strings.stepsUnit}",
+            subtitle = if (hub.health.hasValue) "${hub.health.caloriesKcal} kcal · $distKm km" else strings.syncFromWatch,
             accent = Color(0xFF34D399),
             icon = Icons.AutoMirrored.Filled.DirectionsWalk,
             onClick = { onOpen(Screen.ACTIVITY) }
@@ -80,7 +81,7 @@ internal fun HealthHomeTab(
             }
         }
         MetricCard(
-            title = "Herzfrequenz",
+            title = strings.heartRateTitle,
             value = if (hub.health.heartRateBpm > 0) "${hub.health.heartRateBpm} bpm" else "-- bpm",
             subtitle = hrSubtitle,
             accent = Color(0xFFF87171),
@@ -94,13 +95,13 @@ internal fun HealthHomeTab(
             hub.health.formattedSleep()
         }
         MetricCard(
-            title = "Schlaf",
+            title = strings.sleepTitle,
             value = sleepValue,
             subtitle = if (hub.health.deepSleepMinutes > 0 || hub.health.shallowSleepMinutes > 0 || hub.health.awakeSleepMinutes > 0) {
                 val remPart = if (hub.health.remSleepMinutes > 0) " · REM ${hub.health.remSleepMinutes}m" else ""
-                "Tief ${hub.health.deepSleepMinutes}m · Leicht ${hub.health.shallowSleepMinutes}m$remPart · Wach ${hub.health.awakeSleepMinutes}m"
+                "Deep ${hub.health.deepSleepMinutes}m · Light ${hub.health.shallowSleepMinutes}m$remPart · Awake ${hub.health.awakeSleepMinutes}m"
             } else {
-                "Schlafphasen & 7-Tage-Verlauf"
+                strings.sleepTitle
             },
             accent = Color(0xFF818CF8),
             icon = Icons.Default.Bedtime,
@@ -119,7 +120,7 @@ internal fun HealthHomeTab(
             }
         }
         MetricCard(
-            title = "SpO2 & Hauttemperatur",
+            title = strings.spo2TempTitle,
             value = spo2Value,
             subtitle = spo2Subtitle,
             accent = Color(0xFF06B6D4),
@@ -138,7 +139,7 @@ internal fun HealthHomeTab(
             "Stressverlauf & Tagesdurchschnitt"
         }
         MetricCard(
-            title = "Stress",
+            title = strings.stressTitle,
             value = stressValue,
             subtitle = stressSub,
             accent = Color(0xFFA855F7),
@@ -151,10 +152,10 @@ internal fun HealthHomeTab(
             val delta = hub.libre.deltaMgDl?.let { if (it >= 0) "+$it" else "$it" } ?: "--"
             "${hub.libre.statusLabel()} ($delta) · ${hub.libre.formattedAgeDe()}"
         } else {
-            "Noch keine LibreGlance-Daten"
+            strings.noLibreData
         }
         MetricCard(
-            title = "Glukose (Libre)",
+            title = strings.libreTitle,
             value = libreValue,
             subtitle = libreSub,
             accent = glucoseColor(hub.libre.alertLevel()),
@@ -170,10 +171,10 @@ internal fun HealthHomeTab(
         val marstekSub = if (hub.marstek.hasValue) {
             "PV ${hub.marstek.pvPowerW} W · Out ${hub.marstek.outPowerW} W"
         } else {
-            "Noch keine MarstekBeyond-Daten"
+            strings.noMarstekData
         }
         MetricCard(
-            title = "Energie (Marstek)",
+            title = strings.marstekTitle,
             value = marstekValue,
             subtitle = marstekSub,
             accent = Color(0xFF38BDF8),
@@ -202,6 +203,7 @@ internal fun SleepDetailScreen(hub: HubState) {
     val latestWithWindow = hub.health.historyDays.firstOrNull { it.sleepStartSec > 0L && it.sleepEndSec > it.sleepStartSec }
     val orderedDays = remember(hub.health.historyDays) { hub.health.historyDays.take(7).reversed() }
 
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -210,7 +212,8 @@ internal fun SleepDetailScreen(hub: HubState) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Heutiger Schlaf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                 Text(hub.health.formattedSleep(), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF9FAFB))
                 if (hub.health.sleepScore > 0 || hub.health.breathingScore > 0 || hub.health.sleepEfficiencyPct > 0) {
@@ -237,7 +240,8 @@ internal fun SleepDetailScreen(hub: HubState) {
 
         if (hub.health.sleepSegments.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Schlafanalyse (Phasenverlauf)", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     SleepHypnogramChart(hub.health.sleepSegments)
                 }
@@ -251,7 +255,8 @@ internal fun SleepDetailScreen(hub: HubState) {
             val lightPct = ((hub.health.shallowSleepMinutes - hub.health.remSleepMinutes).coerceAtLeast(0) * 100) / totalPhaseMin
             val awakePct = (hub.health.awakeSleepMinutes * 100) / totalPhaseMin
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Phasen-Analyse & Zielbereiche", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     Text("Tiefschlaf: $deepPct% (${hub.health.deepSleepMinutes}m · Ziel 15–25%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
                     Text("Leichtschlaf: $lightPct% · REM: $remPct% (${hub.health.remSleepMinutes}m · Ziel 20–25%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
@@ -262,7 +267,8 @@ internal fun SleepDetailScreen(hub: HubState) {
 
         if (orderedDays.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("7-Tage-Schlafverlauf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     val maxMin = maxOf(600, orderedDays.maxOfOrNull { it.totalSleepMinutes } ?: 600)
                     BarChart(
@@ -306,6 +312,7 @@ internal fun ActivityDetailScreen(
     bleManager: HuaweiBleManager
 ) {
     val orderedDays = remember(hub.health.historyDays) { hub.health.historyDays.take(7).reversed() }
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -314,7 +321,8 @@ internal fun ActivityDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Heute", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                 val distKm = String.format(Locale.GERMANY, "%.2f", hub.health.distanceMeters / 1000.0)
                 Text("${hub.health.steps} Schritte", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFF34D399))
@@ -324,7 +332,8 @@ internal fun ActivityDetailScreen(
 
         if (orderedDays.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("7-Tage-Schritte", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                     val maxSteps = maxOf(10_000, orderedDays.maxOfOrNull { it.steps } ?: 10_000)
                     BarChart(
@@ -359,6 +368,7 @@ internal fun ActivityDetailScreen(
 @Composable
 internal fun HeartRateDetailScreen(hub: HubState) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -367,7 +377,8 @@ internal fun HeartRateDetailScreen(hub: HubState) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Aktuelle Herzfrequenz", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
                 Text(
                     if (hub.health.heartRateBpm > 0) "${hub.health.heartRateBpm} bpm" else "-- bpm",
@@ -393,7 +404,8 @@ internal fun HeartRateDetailScreen(hub: HubState) {
         }
 
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Tagesverlauf", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
                 val hrDays = hub.health.historyDays.take(7).filter { it.avgHeartRateBpm > 0 || it.minHeartRateBpm > 0 || it.maxHeartRateBpm > 0 }
                 if (hrDays.isEmpty()) {
@@ -420,6 +432,7 @@ internal fun Spo2TempDetailScreen(
     bleManager: HuaweiBleManager
 ) {
     val orderedDays = remember(hub.health.historyDays) { hub.health.historyDays.take(7).reversed() }
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -428,7 +441,8 @@ internal fun Spo2TempDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Blutsauerstoff (SpO2)", color = Color(0xFF06B6D4), fontWeight = FontWeight.Bold)
                 Text(
                     if (hub.health.latestSpo2Pct > 0) "${hub.health.latestSpo2Pct}%" else "--%",
@@ -460,7 +474,8 @@ internal fun Spo2TempDetailScreen(
         val spo2Days = orderedDays.filter { it.avgSpo2Pct > 0 }
         if (spo2Days.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("7-Tage-SpO2-Verlauf", color = Color(0xFF06B6D4), fontWeight = FontWeight.Bold)
                     BarChart(
                         values = spo2Days.map { it.avgSpo2Pct },
@@ -500,6 +515,7 @@ internal fun StressDetailScreen(
 ) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
     val recentPoints = remember(hub.health.stressPoints) { hub.health.stressPoints.takeLast(12) }
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -508,7 +524,8 @@ internal fun StressDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Stressniveau (0x20)", color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
                 Text(
                     if (hub.health.latestStressScore > 0) "${hub.health.latestStressScore} · ${stressLabelDe(hub.health.latestStressScore)}" else "--",
@@ -540,7 +557,8 @@ internal fun StressDetailScreen(
 
         if (recentPoints.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Aktuelle Messpunkte", color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
                     BarChart(
                         values = recentPoints.map { it.score },
@@ -567,7 +585,8 @@ internal fun StressDetailScreen(
         val stressDays = hub.health.historyDays.take(7).filter { it.avgStress > 0 }
         if (stressDays.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Tagesdurchschnitt", color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
                     stressDays.forEach { day ->
                         Text(
@@ -603,6 +622,7 @@ internal fun LibreDetailScreen(
     hub: HubState,
     bleManager: HuaweiBleManager
 ) {
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -611,7 +631,8 @@ internal fun LibreDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("LibreGlance", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                 if (hub.libre.hasValue) {
                     val delta = hub.libre.deltaMgDl?.let { if (it >= 0) "+$it" else "$it" } ?: "--"
@@ -635,7 +656,8 @@ internal fun LibreDetailScreen(
 
         if (hub.libre.bars.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Verlauf (mg/dL)", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                     BarChart(
                         values = hub.libre.bars,
@@ -668,6 +690,7 @@ internal fun MarstekDetailScreen(
     hub: HubState,
     bleManager: HuaweiBleManager
 ) {
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -676,7 +699,8 @@ internal fun MarstekDetailScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(hub.marstek.deviceName.ifBlank { "MarstekBeyond" }, color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                 if (hub.marstek.hasValue) {
                     val socInt = hub.marstek.socPercent.roundToInt().coerceIn(0, 100)
@@ -714,7 +738,8 @@ internal fun MarstekDetailScreen(
 
         if (hub.marstek.socBars.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val strings = LocalStrings.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("SoC-Verlauf (%)", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                     BarChart(
                         values = hub.marstek.socBars,

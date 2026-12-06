@@ -25,6 +25,8 @@ object WatchBinParser {
     const val PHONE_PACKAGE = "de.rapsland.huaweiwatch"
     const val PHONE_FINGERPRINT = "CA612C488CBB19EE1601EAFFFE084ED6AC674AF264A861D9101CF1A3A191693E"
     const val DEFAULT_WATCH_PACKAGE = "de.rapsland.beyondglance"
+    const val LIBRE_WATCH_PACKAGE = "de.rapsland.beyondglance.libre"
+    const val MARSTEK_WATCH_PACKAGE = "de.rapsland.beyondglance.marstek"
 
     private val SIGNATURE_MAGIC = "hw signed app   ".toByteArray(Charsets.US_ASCII)
     private val PROFILE_REGEX = Regex("""\{"version-name".*?"issuer":"[^"]*"\}""", setOf(RegexOption.DOT_MATCHES_ALL))

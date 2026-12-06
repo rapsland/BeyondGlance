@@ -117,14 +117,75 @@ def render_icon(size: int) -> bytes:
     return bytes(buf)
 
 
+def render_themed_icon(size: int, primary: tuple[float, float, float, float], secondary: tuple[float, float, float, float], style: str) -> bytes:
+    buf = bytearray(size * size * 4)
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    radius = size * 0.47
+    ring_outer = size * 0.415
+    ring_inner = size * 0.315
+    aa = max(1.0, size / 70.0)
+    bg = (11.0, 18.0, 32.0, 255.0)
+    ring_bg = (31.0, 41.0, 55.0, 255.0)
+
+    for y in range(size):
+        for x in range(size):
+            dx = x - cx
+            dy = y - cy
+            dist = math.hypot(dx, dy)
+            if dist > radius + aa:
+                continue
+            disc_cov = max(0.0, min(1.0, (radius + 0.5 - dist) / aa))
+            px = (bg[0], bg[1], bg[2], 255.0 * disc_cov)
+            if ring_inner - aa <= dist <= ring_outer + aa:
+                ring_cov = min(
+                    max(0.0, min(1.0, (dist - (ring_inner - 0.5)) / aa)),
+                    max(0.0, min(1.0, (ring_outer + 0.5 - dist) / aa)),
+                )
+                px = _blend(px, ring_bg, ring_cov * 0.85)
+                px = _blend(px, primary, ring_cov * 0.95)
+            nx = dx / size
+            ny = dy / size
+            if style == "libre":
+                d_drop = math.hypot(nx, ny)
+                if d_drop <= 0.14 + (aa / size):
+                    cov = max(0.0, min(1.0, (0.14 - d_drop) * size / aa + 0.5))
+                    px = _blend(px, secondary, cov)
+            else:
+                if abs(nx) <= 0.18 and abs(ny) <= 0.11:
+                    px = _blend(px, secondary, 0.95)
+                elif 0.18 < nx <= 0.23 and abs(ny) <= 0.055:
+                    px = _blend(px, primary, 0.95)
+            idx = (y * size + x) * 4
+            buf[idx] = int(max(0, min(255, round(px[0]))))
+            buf[idx + 1] = int(max(0, min(255, round(px[1]))))
+            buf[idx + 2] = int(max(0, min(255, round(px[2]))))
+            buf[idx + 3] = int(max(0, min(255, round(px[3]))))
+    return bytes(buf)
+
+
 def main() -> None:
     targets = [
-        (MEDIA_DIR / "icon.png", 114),
-        (MEDIA_DIR / "icon_small.png", 41),
+        (MEDIA_DIR / "icon.png", 114, render_icon),
+        (MEDIA_DIR / "icon_small.png", 41, render_icon),
     ]
-    for path, size in targets:
-        write_png(path, size, size, render_icon(size))
+    for path, size, fn in targets:
+        write_png(path, size, size, fn(size))
         print(f"Generated {path} ({size}x{size})")
+
+    libre_media = ROOT / "watch-app-libre" / "entry" / "src" / "main" / "resources" / "base" / "media"
+    if libre_media.parent.parent.parent.is_dir():
+        for name, sz in (("icon.png", 114), ("icon_small.png", 41)):
+            p = libre_media / name
+            write_png(p, sz, sz, render_themed_icon(sz, (56.0, 189.0, 248.0, 255.0), (52.0, 211.0, 153.0, 255.0), "libre"))
+            print(f"Generated {p} ({sz}x{sz})")
+
+    marstek_media = ROOT / "watch-app-marstek" / "entry" / "src" / "main" / "resources" / "base" / "media"
+    if marstek_media.parent.parent.parent.is_dir():
+        for name, sz in (("icon.png", 114), ("icon_small.png", 41)):
+            p = marstek_media / name
+            write_png(p, sz, sz, render_themed_icon(sz, (251.0, 191.0, 36.0, 255.0), (52.0, 211.0, 153.0, 255.0), "marstek"))
+            print(f"Generated {p} ({sz}x{sz})")
 
 
 if __name__ == "__main__":

@@ -47,6 +47,7 @@ internal fun TrainingTab(
     val totalKm = hub.workouts.sumOf { it.distanceMeters } / 1000.0
     val totalKcal = hub.workouts.sumOf { it.caloriesKcal }
 
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -59,9 +60,9 @@ internal fun TrainingTab(
             shape = RoundedCornerShape(16.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Trainings-Übersicht (0x17)", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                Text(strings.workoutOverviewTitle, color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                 Text(
-                    "${hub.workouts.size} Aufzeichnungen · $totalMin min",
+                    "${hub.workouts.size} ${strings.recordsLabel} · $totalMin min",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF9FAFB)
@@ -76,7 +77,7 @@ internal fun TrainingTab(
                     enabled = ble.isPaired,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Trainings von Uhr synchronisieren")
+                    Text(strings.workoutsSyncButton)
                 }
             }
         }
@@ -84,9 +85,9 @@ internal fun TrainingTab(
         if (hub.workouts.isEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Noch keine Workouts geladen", fontWeight = FontWeight.SemiBold, color = Color(0xFFF9FAFB))
+                    Text(strings.noWorkoutsTitle, fontWeight = FontWeight.SemiBold, color = Color(0xFFF9FAFB))
                     Text(
-                        "Verbinde die GT 2 Pro und synchronisiere, um gespeicherte Trainings (Laufen, Gehen, Radfahren usw.) oder Bewegungsabschnitte abzurufen.",
+                        strings.noWorkoutsBody,
                         fontSize = 12.sp,
                         color = Color(0xFF9CA3AF)
                     )

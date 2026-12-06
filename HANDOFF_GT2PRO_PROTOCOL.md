@@ -6,7 +6,7 @@ Stand: **2026-12-06** | Companion-Version: **`1.7.16`** (`android-companion/vers
 
 ## 1. Umgebung & Constraints
 
-- **Uhr**: `HUAWEI WATCH GT 2-58F` (GT 2 Pro, LiteOS Firmware `11.2.17.6`, MAC `D0:B4:5D:FD:C5:8F`)
+- **Uhr**: `HUAWEI WATCH GT 2-58F` (GT 2 Pro, LiteOS Firmware `11.2.17.6`, MAC `<WATCH_MAC>`)
 - **Test-Smartphone**: ADB Serial `IFD6XCNBGE9LIRTS` (**kein Root**: `which su` leer, `ro.debuggable=0`)
 - **Companion-App**: `android-companion/` (`de.rapsland.huaweiwatch`)
 - **Referenz-APK**: `android-companion/app/src/main/java/de/rapsland/huaweiwatch/References/huawei.health_17.0.10.300.apk`

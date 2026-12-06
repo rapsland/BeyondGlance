@@ -41,7 +41,8 @@ class ExternalDataReceiver : BroadcastReceiver() {
                         receivedAtMs = nowMs
                     )
                 )
-                if (app.hubStore.state.value.watchPushIntervalSeconds > 0) {
+                val st = app.hubStore.state.value
+                if (st.libreAppEnabled && (app.bleManager.isWatchAppRecentlyActive() || st.watchPushIntervalSeconds > 0)) {
                     app.bleManager.pushSnapshotToWatch(forceIfInactive = false)
                 }
                 app.updateMirrorNotificationIfEnabled()
@@ -75,7 +76,8 @@ class ExternalDataReceiver : BroadcastReceiver() {
                         receivedAtMs = nowMs
                     )
                 )
-                if (app.hubStore.state.value.watchPushIntervalSeconds > 0) {
+                val st = app.hubStore.state.value
+                if (st.marstekAppEnabled && (app.bleManager.isWatchAppRecentlyActive() || st.watchPushIntervalSeconds > 0)) {
                     app.bleManager.pushSnapshotToWatch(forceIfInactive = false)
                 }
                 app.updateMirrorNotificationIfEnabled()
@@ -99,7 +101,8 @@ class ExternalDataReceiver : BroadcastReceiver() {
                         receivedAtMs = nowMs
                     )
                 )
-                if (app.hubStore.state.value.watchPushIntervalSeconds > 0) {
+                val st = app.hubStore.state.value
+                if (st.libreAppEnabled && (app.bleManager.isWatchAppRecentlyActive() || st.watchPushIntervalSeconds > 0)) {
                     app.bleManager.pushSnapshotToWatch(forceIfInactive = false)
                 }
                 app.updateMirrorNotificationIfEnabled()

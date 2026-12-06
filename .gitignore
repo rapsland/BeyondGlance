@@ -1,5 +1,9 @@
 watch-app/build/
 watch-app/.idea/
+watch-app-libre/build/
+watch-app-libre/.idea/
+watch-app-marstek/build/
+watch-app-marstek/.idea/
 dist/
 signing/
 !signing/README.md
@@ -8,6 +12,7 @@ android-companion/.kotlin/
 android-companion/local.properties
 android-companion/app/build/
 android-companion/build/
+android-companion/app/src/main/java/de/rapsland/huaweiwatch/References/
 __pycache__/
 *.pyc
 .DS_Store
