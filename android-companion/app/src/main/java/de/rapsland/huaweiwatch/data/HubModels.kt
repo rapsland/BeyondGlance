@@ -63,6 +63,9 @@ data class MarstekSnapshot(
     val modeLabel: String = "",
     val updatedAtMs: Long = 0L,
     val socBars: List<Int> = emptyList(),
+    val socBarsStartLabel: String = "",
+    val socBarsMidLabel: String = "",
+    val socBarsEndLabel: String = "",
     val receivedAtMs: Long = 0L
 ) {
     val hasValue: Boolean get() = socPercent >= 0f && updatedAtMs > 0L

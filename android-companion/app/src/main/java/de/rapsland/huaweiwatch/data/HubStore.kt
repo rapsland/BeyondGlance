@@ -489,7 +489,15 @@ class HubStore(context: Context) {
         val barsArr = JSONArray()
         l.bars.takeLast(12).forEach { barsArr.put(it) }
 
+        val socBarsArr = JSONArray()
+        m.socBars.takeLast(8).forEach { socBarsArr.put(it.coerceIn(0, 100)) }
+
         val dailyKwh = String.format(Locale.US, "%.1f", m.dailyPvWh / 1000.0)
+        val marstekTimeText = if (m.hasValue && m.updatedAtMs > 0L) {
+            SimpleDateFormat("HH:mm", Locale.GERMANY).format(Date(m.updatedAtMs))
+        } else {
+            "--:--"
+        }
 
         return JSONObject().apply {
             put("t", "d")
@@ -510,6 +518,14 @@ class HubStore(context: Context) {
             put("bat", m.netBatteryW)
             put("kwh", dailyKwh)
             put("tm", timeText)
+            put("mtm", marstekTimeText)
+            put("mts", if (m.hasValue) m.updatedAtMs else 0L)
+            if (socBarsArr.length() > 0) {
+                put("sbars", socBarsArr)
+            }
+            if (m.socBarsStartLabel.isNotBlank()) put("st0", m.socBarsStartLabel)
+            if (m.socBarsMidLabel.isNotBlank()) put("st1", m.socBarsMidLabel)
+            if (m.socBarsEndLabel.isNotBlank()) put("st2", m.socBarsEndLabel)
             if (current.health.hasValue) {
                 put("steps", current.health.steps)
                 if (current.health.heartRateBpm > 0) put("hr", current.health.heartRateBpm)

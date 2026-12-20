@@ -1,21 +1,72 @@
-<div class="screen">
-    <div class="page">
-        <text class="dots">Marstek</text>
+<div class="screen" onswipe="onSwipe">
+    <!-- SCREEN 1: LIVE MARSTEK OVERVIEW -->
+    <stack class="main-stack" if="{{view == 'main'}}">
+        <progress class="soc-arc" type="arc" percent="{{socPercent}}" style="color: {{socColor}};"></progress>
 
-        <text class="hero-val" style="color: {{socColor}};">{{socText}}</text>
-        <div class="soc-track-lg">
-            <div class="soc-fill-lg" style="width: {{socBarW}}; background-color: {{socColor}};"></div>
+        <text class="dots-ring" onclick="toggleView">Marstek</text>
+
+        <text class="hero-val-ring" style="color: {{socColor}};">{{socText}}</text>
+
+        <div class="metric-box-ring">
+            <text class="metric-main-ring">{{pvLine}}</text>
+            <text class="metric-main-ring">{{outLine}}</text>
+            <text class="metric-main-ring">{{gridLine}}</text>
+            <text class="metric-main-ring">{{dailyLine}}</text>
         </div>
 
-        <div class="metric-box">
-            <text class="metric-main">{{pvLine}}</text>
-            <text class="metric-main">{{outLine}}</text>
-            <text class="metric-main">{{gridLine}}</text>
-            <text class="metric-main">{{dailyLine}}</text>
+        <div class="sync-pill-ring" onclick="requestSync">
+            <text class="sync-text-ring" style="color: {{syncColor}};">{{syncText}}</text>
+        </div>
+    </stack>
+
+    <!-- SCREEN 2: CHRONOLOGICAL SOC BAR CHART -->
+    <div class="page" if="{{view == 'chart'}}">
+        <text class="dots" onclick="toggleView">Verlauf</text>
+        <text class="detail-sub">{{chartSub}}</text>
+
+        <div class="chart-box-lg">
+            <div class="y-axis-lg">
+                <text class="y-lbl-sm">100</text>
+                <text class="y-lbl-sm">50</text>
+                <text class="y-lbl-sm">0</text>
+            </div>
+            <div class="y-line-lg"></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s0h}}; background-color: {{s0c}};"></div></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s1h}}; background-color: {{s1c}};"></div></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s2h}}; background-color: {{s2c}};"></div></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s3h}}; background-color: {{s3c}};"></div></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s4h}}; background-color: {{s4c}};"></div></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s5h}}; background-color: {{s5c}};"></div></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s6h}}; background-color: {{s6c}};"></div></div>
+            <div class="sbar-col"><div class="sbar-fg" style="height: {{s7h}}; background-color: {{s7c}};"></div></div>
+        </div>
+
+        <div class="time-row">
+            <text class="time-lbl">{{tStart}}</text>
+            <text class="time-lbl">{{tMid}}</text>
+            <text class="time-lbl">{{tEnd}}</text>
         </div>
 
         <div class="sync-pill" onclick="requestSync">
-            <text class="sync-text">{{syncText}}</text>
+            <text class="sync-text" style="color: {{syncColor}};">{{syncText}}</text>
+        </div>
+    </div>
+
+    <!-- SCREEN 3: APP & VERSION INFO -->
+    <div class="page" if="{{view == 'info'}}">
+        <text class="dots" onclick="toggleView">Info</text>
+
+        <text class="info-ver">{{appVersion}}</text>
+
+        <div class="info-box">
+            <text class="info-line">{{appBuild}}</text>
+            <text class="info-line-sm">{{syncMode}}</text>
+            <text class="info-line-dim">{{lastSyncInfo}}</text>
+            <text class="info-line-dim">{{lastSyncInfo2}}</text>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text" style="color: {{syncColor}};">{{syncText}}</text>
         </div>
     </div>
 </div>

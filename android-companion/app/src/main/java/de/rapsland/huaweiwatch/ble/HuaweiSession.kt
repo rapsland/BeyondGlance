@@ -118,11 +118,14 @@ class HuaweiSession(
     var onWatchUdidDetected: ((String) -> Unit)? = null
     var onAppInstallStatus: ((Int, String) -> Unit)? = null
     var onAppMessage: ((String, ByteArray) -> Unit)? = null
+    var onAppPing: ((String) -> Unit)? = null
     var onWeatherRequested: (() -> Unit)? = null
     var onFindPhoneRequest: ((Boolean) -> Unit)? = null
+    var onMusicScreenOpened: (() -> Unit)? = null
     var onMusicControl: ((WatchMusic.ControlEvent) -> Unit)? = null
     var onMusicUploadInfoRequested: ((WatchMusic.UploadInfoRequest) -> Unit)? = null
     var onWatchFaceConfirmed: ((String) -> Unit)? = null
+    var onWatchActivitySignal: (() -> Unit)? = null
 
     private fun deviceIdBytes(): ByteArray {
         val saved = securePrefs.read("device_id")
@@ -190,7 +193,26 @@ class HuaweiSession(
     }
 
     private fun handleUnsolicited(packet: HuaweiPacket) {
-        if (!isPaired) return
+        if (packet.serviceId == 0x01 && packet.commandId == PhoneInfo.COMMAND_ID && sessionKey != null) {
+            val tlv = packet.tlv ?: return
+            val tags = PhoneInfo.requestedTags(tlv) ?: return
+            val reply = PhoneInfo.answer(tags)
+            log(
+                LogKind.INFO,
+                "📱 PhoneInfo 0x01/0x10 RX tags=[${tags.joinToString(",") { "0x%02X".format(it) }}] -> TX ${reply.items.size} Tags"
+            )
+            scope.launch {
+                sendFireAndForget(0x01, PhoneInfo.COMMAND_ID, reply)
+            }
+            return
+        }
+        if (!isPaired) {
+            log(
+                LogKind.INFO,
+                "⌚ Paket vor Pairing-Abschluss 0x%02X/0x%02X (${packet.body.size}B)".format(packet.serviceId, packet.commandId)
+            )
+            return
+        }
         if (packet.serviceId == WatchCommonFileTransfer.SERVICE_ID && packet.commandId == WatchCommonFileTransfer.CMD_CHUNK_DATA) {
             val chunk = WatchCommonFileTransfer.parseChunkDataPayload(packet.body)
             val pull = filePullState
@@ -226,13 +248,19 @@ class HuaweiSession(
         when {
             packet.serviceId == FileUpload.SERVICE_ID -> handleUpload(packet.commandId, tlv)
             packet.serviceId == P2P.SERVICE_ID -> {
-                log(LogKind.INFO, "P2P RX cmd=0x%02X".format(packet.commandId))
-                P2P.parse(tlv)?.let { handleP2P(it) }
-            }
-            packet.serviceId == 0x01 && packet.commandId == PhoneInfo.COMMAND_ID -> {
-                val tags = PhoneInfo.requestedTags(tlv) ?: return
-                scope.launch {
-                    sendFireAndForget(0x01, PhoneInfo.COMMAND_ID, PhoneInfo.answer(tags))
+                val parsed = P2P.parse(tlv)
+                if (parsed == null) {
+                    log(LogKind.INFO, "P2P RX cmd=0x%02X unparsed: ${tlv.describe()}".format(packet.commandId))
+                } else {
+                    if (parsed.kind != P2P.Kind.ACK) {
+                        log(
+                            LogKind.INFO,
+                            "P2P RX kind=${parsed.kind} seq=${parsed.sequence} src=${parsed.source} dst=${parsed.destination} code=${parsed.code?.let { "0x%X".format(it) }} len=${parsed.data?.size ?: 0}"
+                        )
+                    } else if (parsed.code != 0xC9 && parsed.code != 0xCA && parsed.code != 0xCE) {
+                        log(LogKind.INFO, "P2P RX ACK seq=${parsed.sequence} code=${parsed.code?.let { "0x%X".format(it) }}")
+                    }
+                    handleP2P(parsed)
                 }
             }
             packet.serviceId == WatchApps.SERVICE_ID && packet.commandId == WatchApps.INSTALL_STATUS_COMMAND -> {
@@ -275,6 +303,13 @@ class HuaweiSession(
                 log(LogKind.INFO, if (start) "📱 Uhr sucht Telefon!" else "📱 Telefonsuche beendet")
                 onFindPhoneRequest?.invoke(start)
             }
+            packet.serviceId == WatchMusic.SERVICE_ID && packet.commandId == WatchMusic.CMD_STATUS -> {
+                scope.launch {
+                    sendFireAndForget(WatchMusic.SERVICE_ID, WatchMusic.CMD_STATUS, WatchMusic.ackTlv())
+                }
+                log(LogKind.INFO, "🎵 Musik-Screen auf Uhr geöffnet (0x25/0x01)")
+                onMusicScreenOpened?.invoke()
+            }
             packet.serviceId == WatchMusic.SERVICE_ID && packet.commandId == WatchMusic.CMD_CONTROL -> {
                 val ctrl = WatchMusic.parseControl(tlv)
                 scope.launch {
@@ -288,6 +323,9 @@ class HuaweiSession(
                     log(LogKind.INFO, "🎵 Metadaten-Anfrage für #${req.index} (${req.fileName})")
                     onMusicUploadInfoRequested?.invoke(req)
                 }
+            }
+            packet.serviceId == WatchMusic.SERVICE_ID && tlv.value(0x7F) == null -> {
+                log(LogKind.INFO, "🎵 Musik 0x25/0x%02X RX: ${tlv.describe()}".format(packet.commandId))
             }
             packet.serviceId == WatchCommonFileTransfer.SERVICE_ID && packet.commandId == WatchCommonFileTransfer.CMD_DEVICE_STATUS -> {
                 filePullState?.let { pull ->
@@ -349,6 +387,15 @@ class HuaweiSession(
                     lastWeatherReqMs = now
                     onWeatherRequested?.invoke()
                 }
+            }
+            packet.serviceId == 0x09 && packet.commandId == 0x0F -> {
+                onWatchActivitySignal?.invoke()
+            }
+            else -> {
+                log(
+                    LogKind.INFO,
+                    "⌚ Unbehandelt 0x%02X/0x%02X: ${tlv.describe().take(180)}".format(packet.serviceId, packet.commandId)
+                )
             }
         }
     }
@@ -817,7 +864,12 @@ class HuaweiSession(
     suspend fun installedApps(): List<WatchApps.InstalledApp> {
         val resp = request(WatchApps.SERVICE_ID, WatchApps.LIST_COMMAND, HuaweiTLV().with(0x81), label = "Installierte Apps")
         val tlv = resp.tlv ?: return emptyList()
-        return WatchApps.installed(tlv)
+        val parsed = WatchApps.installed(tlv)
+        log(
+            LogKind.INFO,
+            "Installierte Apps 0x2A/0x03 raw: ${tlv.describe()} -> [${parsed.joinToString { "${it.packageName}@${it.version}" }}]"
+        )
+        return parsed
     }
 
     suspend fun deleteApp(packageName: String) {
@@ -965,9 +1017,40 @@ class HuaweiSession(
                     )
                 )
             }
-            if (message.kind == P2P.Kind.DATA && message.data != null) {
-                onAppMessage?.invoke(message.source, message.data)
+            if (message.kind == P2P.Kind.PING) {
+                onAppPing?.invoke(message.source)
+            } else if (message.kind == P2P.Kind.DATA && message.data != null) {
+                if (message.source == "WatchWearEngineInner" || message.destination == "PhoneWearEngineInner") {
+                    val txt = runCatching { message.data.toString(Charsets.UTF_8) }.getOrDefault("")
+                    log(LogKind.SUCCESS, "WearEngine Inner RX (${message.source} -> ${message.destination}): $txt")
+                } else {
+                    onAppMessage?.invoke(message.source, message.data)
+                }
             }
+        }
+    }
+
+    suspend fun sendWearEngineHandshake() {
+        val payload = """{"cmd": "handshake", "phoneCaps": [{"name": "HybridJsMini"}]}"""
+        log(LogKind.INFO, "WearEngine Handshake 0x34/0x01 TX -> WatchWearEngineInner")
+        val reply = runCatching {
+            p2p(
+                kind = P2P.Kind.DATA,
+                source = "PhoneWearEngineInner",
+                destination = "WatchWearEngineInner",
+                sourceFingerprint = "PhoneWearEngineInner",
+                destinationFingerprint = "WatchWearEngineInner",
+                data = payload.toByteArray(Charsets.UTF_8),
+                timeoutMs = 5_000L
+            )
+        }.onFailure { err ->
+            log(LogKind.INFO, "WearEngine Handshake 0x34/0x01 fehlgeschlagen/Timeout: ${err.message}")
+        }.getOrNull()
+        if (reply != null) {
+            log(
+                LogKind.SUCCESS,
+                "WearEngine Handshake 0x34/0x01 RX: kind=${reply.kind} seq=${reply.sequence} code=${reply.code?.let { "0x%X".format(it) }} data=${reply.data?.toString(Charsets.UTF_8)}"
+            )
         }
     }
 
@@ -1035,7 +1118,7 @@ class HuaweiSession(
             request(
                 0x01,
                 0x02,
-                HuaweiTLV().with(0x01, byteArrayOf(WatchWeather.SERVICE_ID.toByte())),
+                HuaweiTLV().with(0x01, byteArrayOf(WatchWeather.SERVICE_ID.toByte(), P2P.SERVICE_ID.toByte(), 0x35)),
                 label = "Service-Caps 0x01/0x02",
                 timeoutMs = 3_000L,
                 quiet = true
@@ -1058,6 +1141,38 @@ class HuaweiSession(
             )
         }.getOrNull()
         log(LogKind.INFO, "Caps 0x01/0x03 (0x0F) RX: code=${cmdResp?.resultCode} tlv=${cmdResp?.tlv?.describe()}")
+
+        val p2pCmdInner = HuaweiTLV()
+            .with(0x02, byteArrayOf(P2P.SERVICE_ID.toByte()))
+            .with(0x03, byteArrayOf(P2P.COMMAND_ID.toByte()))
+            .serialize()
+        val p2pResp = runCatching {
+            request(
+                0x01,
+                0x03,
+                HuaweiTLV().with(0x81, p2pCmdInner),
+                label = "Command-Caps 0x01/0x03 (0x34)",
+                timeoutMs = 3_000L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Caps 0x01/0x03 (0x34) RX: code=${p2pResp?.resultCode} tlv=${p2pResp?.tlv?.describe()}")
+
+        val monitorCmdInner = HuaweiTLV()
+            .with(0x02, byteArrayOf(0x35))
+            .with(0x03, byteArrayOf(0x01, 0x02, 0x03, 0x04))
+            .serialize()
+        val monitorResp = runCatching {
+            request(
+                0x01,
+                0x03,
+                HuaweiTLV().with(0x81, monitorCmdInner),
+                label = "Command-Caps 0x01/0x03 (0x35)",
+                timeoutMs = 3_000L,
+                quiet = true
+            )
+        }.getOrNull()
+        log(LogKind.INFO, "Caps 0x01/0x03 (0x35) RX: code=${monitorResp?.resultCode} tlv=${monitorResp?.tlv?.describe()}")
 
         val notifyResp = runCatching {
             request(

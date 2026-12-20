@@ -346,6 +346,26 @@ def main() -> int:
         print("ERROR: signing failed", file=sys.stderr)
         return 1
 
+    try:
+        _, errors, notes = check_bin(signed_bin, allow_unsigned=False)
+    except Exception as exc:
+        print(res.stdout, res.stderr, file=sys.stderr)
+        print(
+            f"ERROR: signed .bin is invalid ({exc}). "
+            "Most likely your Huawei AppGallery Connect debug certificate (.cer) or profile (.p7b) has expired "
+            "(debug certs/profiles are valid for 14 days). Renew them in AppGallery Connect and re-run.",
+            file=sys.stderr,
+        )
+        return 1
+
+    for note in notes:
+        print("  note:", note)
+    for err in errors:
+        print("  ERROR:", err)
+    print("  RESULT:", "OK" if not errors else "WILL NOT INSTALL")
+    if errors:
+        return 1
+
     dist_signed = dist_dir / f"{app_name}.bin"
     shutil.copy2(signed_bin, dist_signed)
 
@@ -355,13 +375,7 @@ def main() -> int:
 
     print(f"Done: {dist_signed}")
     print(f"Bundled in Android assets: {assets_dir / (app_name + '.bin')}")
-    _, errors, notes = check_bin(dist_signed, allow_unsigned=False)
-    for note in notes:
-        print("  note:", note)
-    for err in errors:
-        print("  ERROR:", err)
-    print("  RESULT:", "OK" if not errors else "WILL NOT INSTALL")
-    return 1 if errors else 0
+    return 0
 
 
 if __name__ == "__main__":

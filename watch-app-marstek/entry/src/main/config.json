@@ -3,8 +3,8 @@
     "bundleName": "de.rapsland.beyondglance.marstek",
     "vendor": "rapsland",
     "version": {
-      "code": 1000000,
-      "name": "1.0.0"
+      "code": 1000306,
+      "name": "1.3.6"
     },
     "apiVersion": {
       "compatible": 3,

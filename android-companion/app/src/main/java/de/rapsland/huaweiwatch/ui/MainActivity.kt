@@ -443,6 +443,7 @@ internal fun WatchTab(ble: BleUiState, bleManager: HuaweiBleManager) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
+            add(Manifest.permission.READ_CONTACTS)
         }.toTypedArray()
     }
 

@@ -46,11 +46,13 @@ import de.rapsland.huaweiwatch.protocol.WatchContacts
 import de.rapsland.huaweiwatch.protocol.WatchFaceService
 import de.rapsland.huaweiwatch.protocol.WatchHealth
 import de.rapsland.huaweiwatch.protocol.WatchMusic
+import de.rapsland.huaweiwatch.protocol.WatchNotification
 import de.rapsland.huaweiwatch.protocol.WatchWorkouts
 import de.rapsland.huaweiwatch.service.PhoneRinger
 import de.rapsland.huaweiwatch.service.WatchNotificationListenerService
 import de.rapsland.huaweiwatch.service.WeatherProvider
 import de.rapsland.huaweiwatch.ui.resolveStrings
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,11 +134,18 @@ class HuaweiBleManager(
     private val writeMutex = Mutex()
     private val p2pMutex = Mutex()
     private var presenceJob: Job? = null
+    private var watchActivityProbeJob: Job? = null
     private var periodicRefreshJob: Job? = null
     private var reconnectJob: Job? = null
+    @Volatile private var marstekWasOpenOnWatch = false
+    @Volatile private var lastMarstekOpenSyncMs = 0L
+    @Volatile private var libreWasOpenOnWatch = false
+    @Volatile private var lastLibreOpenSyncMs = 0L
+    @Volatile private var lastActivitySignalMs = 0L
     private val parser = HuaweiPacketParser()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.GERMANY)
 
+    private val watchAppsPrefs = context.getSharedPreferences("watch_apps_state", Context.MODE_PRIVATE)
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter: BluetoothAdapter? get() = bluetoothManager?.adapter
 
@@ -152,6 +161,11 @@ class HuaweiBleManager(
     private var writeDeferred: CompletableDeferred<Boolean>? = null
     private var descriptorDeferred: CompletableDeferred<Boolean>? = null
     private var lastWatchAppContactMs = 0L
+    private val lastWatchAppContactByPkg = ConcurrentHashMap<String, Long>()
+    private val lastWatchPushSentMsByPkg = ConcurrentHashMap<String, Long>()
+    private val p2pConfirmedPackages = ConcurrentHashMap.newKeySet<String>()
+    private val installedVersionByPkg = ConcurrentHashMap<String, String>()
+    private val pendingInstallVersionByPkg = ConcurrentHashMap<String, String>()
     @Volatile private var autoConnectPending = false
     @Volatile private var autoConnectTargetAddress: String? = null
     @Volatile private var manualReleaseForHuaweiHealth = false
@@ -179,23 +193,53 @@ class HuaweiBleManager(
             Log.i(CLI_TAG, "WATCH_UDID=$udid")
         }
         session.onAppInstallStatus = { status, pkg ->
+            val resolvedPkg = resolveFullWatchPackageName(pkg)
             val msg = WatchApps.describeStatus(status)
+            val detail = if (status == 106) {
+                "$msg ($resolvedPkg) — Hinweis: GT 2 Pro lehnt Remote-Löschen bei Paketnamen >30 Zeichen oder laufender App ab"
+            } else {
+                "$msg ($resolvedPkg)"
+            }
             _uiState.value = _uiState.value.copy(
-                installStatusText = "$msg ($pkg)",
-                uploadProgress = if (status in listOf(102, 103)) null else _uiState.value.uploadProgress
+                installStatusText = detail,
+                uploadProgress = if (status in listOf(102, 103, 105, 106)) null else _uiState.value.uploadProgress
             )
             if (status == 102) {
+                val targetPkg = if (resolvedPkg.isNotEmpty()) {
+                    resolvedPkg
+                } else if (pendingInstallVersionByPkg.size == 1) {
+                    pendingInstallVersionByPkg.keys.first()
+                } else {
+                    ""
+                }
+                val installedVer = if (targetPkg.isNotEmpty()) {
+                    pendingInstallVersionByPkg.remove(targetPkg)
+                } else {
+                    null
+                }
+                if (targetPkg.isNotEmpty()) {
+                    markWatchAppConfirmedInstalled(targetPkg, installedVer)
+                }
+                scope.launch { refreshInstalledApps() }
+            } else if (status == 105) {
+                markWatchAppRemoved(resolvedPkg)
                 scope.launch { refreshInstalledApps() }
             }
         }
         session.onAppMessage = { sourcePkg, data ->
             handleWatchP2pMessage(sourcePkg, data)
         }
+        session.onAppPing = { sourcePkg ->
+            handleWatchP2pPing(sourcePkg)
+        }
         session.onWeatherRequested = {
             refreshAndPushWeather()
         }
         session.onFindPhoneRequest = { start ->
             if (start) startPhoneRinging() else stopPhoneRinging()
+        }
+        session.onMusicScreenOpened = {
+            pushActiveMediaToWatch()
         }
         session.onMusicControl = { ctrl ->
             handleMusicControlFromWatch(ctrl)
@@ -206,8 +250,12 @@ class HuaweiBleManager(
         session.onWatchFaceConfirmed = { _ ->
             refreshInstalledWatchFaces()
         }
+        session.onWatchActivitySignal = {
+            onWatchActivityDetected()
+        }
         loadBundledWatchApp()
         loadBundledWatchFaces()
+        loadConfirmedInstalledAppsFromPrefs()
         refreshBondedDevices()
         registerBluetoothReceivers()
     }
@@ -623,6 +671,10 @@ class HuaweiBleManager(
         connectJob = null
         presenceJob?.cancel()
         presenceJob = null
+        watchActivityProbeJob?.cancel()
+        watchActivityProbeJob = null
+        marstekWasOpenOnWatch = false
+        libreWasOpenOnWatch = false
         periodicRefreshJob?.cancel()
         periodicRefreshJob = null
         rfcommReadJob?.cancel()
@@ -798,7 +850,8 @@ class HuaweiBleManager(
             }
             val platform = runCatching { session.appPlatform() }.getOrDefault("")
             val apps = runCatching { session.installedApps() }.getOrDefault(emptyList())
-            appendLog(LogKind.INFO, "Akku=$battery%, Info=$info, Plattform=$platform, Apps=${apps.size}")
+            val mergedApps = mergeConfirmedInstalledApps(apps)
+            appendLog(LogKind.INFO, "Akku=$battery%, Info=$info, Plattform=$platform, Apps=${mergedApps.size} (${mergedApps.joinToString { it.packageName }})")
             _uiState.value = _uiState.value.copy(
                 isConnecting = false,
                 isPaired = true,
@@ -806,7 +859,7 @@ class HuaweiBleManager(
                 batteryLevel = battery,
                 watchInfoLines = info,
                 appPlatformText = platform,
-                installedApps = apps
+                installedApps = mergedApps
             )
             // Notify watch on connect/reconnect when Auto-Reconnect is enabled
             if (hubStore.state.value.autoReconnectEnabled) {
@@ -821,9 +874,10 @@ class HuaweiBleManager(
                     )
                 }
             }
-            // Sync time, health (delta if synced recently), weather, watchfaces, and switches
+            // Sync time, capabilities, WearEngine handshake, health, weather, watchfaces, and switches
             runCatching { session.syncTime() }
             runCatching { session.consultWeatherCapabilities() }
+            runCatching { session.sendWearEngineHandshake() }
             val needFullHealth = hubStore.state.value.health.historyDays.isEmpty() ||
                 (System.currentTimeMillis() - lastFullHealthSyncMs >= 3L * 60L * 60_000L)
             refreshHealthFromWatchInternal(fullHistory = needFullHealth)
@@ -831,11 +885,9 @@ class HuaweiBleManager(
             refreshInstalledWatchFacesInternal()
             pushActiveMediaToWatchInternal()
             scope.launch { applyHealthSensorSwitchesInternal() }
-            if (hubStore.state.value.watchPushIntervalSeconds > 0) {
-                pushSnapshotToWatch(forceIfInactive = true)
-            }
             startWatchAppPresenceLoop()
             startPeriodicSourceRefreshLoop()
+            refreshInstalledApps()
         } catch (e: Exception) {
             appendLog(LogKind.ERROR, "Pairing fehlgeschlagen: ${e.message}")
             disconnectInternal(keepKeys = true)
@@ -845,11 +897,137 @@ class HuaweiBleManager(
         }
     }
 
+    private fun loadConfirmedInstalledAppsFromPrefs() {
+        val saved = watchAppsPrefs.getString(KEY_CONFIRMED_WATCH_APPS, null).orEmpty()
+        saved.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { pkg ->
+            p2pConfirmedPackages.add(resolveFullWatchPackageName(pkg))
+        }
+        val savedVersions = watchAppsPrefs.getString(KEY_INSTALLED_WATCH_VERSIONS, null).orEmpty()
+        savedVersions.split(",").map { it.trim() }.filter { "=" in it }.forEach { entry ->
+            val idx = entry.indexOf('=')
+            val pkg = resolveFullWatchPackageName(entry.substring(0, idx))
+            val ver = entry.substring(idx + 1).trim()
+            if (pkg.isNotEmpty() && ver.isNotEmpty()) {
+                installedVersionByPkg[pkg] = ver
+            }
+        }
+        if (p2pConfirmedPackages.isNotEmpty()) {
+            _uiState.value = _uiState.value.copy(
+                installedApps = mergeConfirmedInstalledApps(_uiState.value.installedApps)
+            )
+        }
+    }
+
+    private fun persistConfirmedInstalledApps() {
+        val versionsCsv = installedVersionByPkg.entries
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}=${it.value}" }
+        watchAppsPrefs.edit()
+            .putString(KEY_CONFIRMED_WATCH_APPS, p2pConfirmedPackages.sorted().joinToString(","))
+            .putString(KEY_INSTALLED_WATCH_VERSIONS, versionsCsv)
+            .apply()
+    }
+
+    private fun resolveFullWatchPackageName(rawPkg: String, rawAppName: String = ""): String {
+        val clean = rawPkg.trimEnd('\u0000').trim()
+        val cleanName = rawAppName.trimEnd('\u0000').trim()
+        val bundled = _uiState.value.bundledApps
+        if (clean.isEmpty()) {
+            if (cleanName.isEmpty()) return ""
+            bundled.firstOrNull { it.appName.equals(cleanName, ignoreCase = true) }?.let { return it.packageName }
+            return when (cleanName.lowercase(Locale.ROOT)) {
+                "marstek" -> WatchBinParser.MARSTEK_WATCH_PACKAGE
+                "libre" -> WatchBinParser.LIBRE_WATCH_PACKAGE
+                "beyondglance" -> WatchBinParser.DEFAULT_WATCH_PACKAGE
+                else -> ""
+            }
+        }
+        val known = listOf(
+            WatchBinParser.LIBRE_WATCH_PACKAGE,
+            WatchBinParser.MARSTEK_WATCH_PACKAGE,
+            WatchBinParser.DEFAULT_WATCH_PACKAGE
+        ) + bundled.map { it.packageName }
+        // GT 2 Pro LiteOS truncates package names in 0x2A/0x02 & 0x2A/0x03 to 30 characters
+        return known.firstOrNull { full ->
+            full == clean || (full.length > 30 && clean.length == 30 && full.startsWith(clean))
+        } ?: clean
+    }
+
+    private fun markWatchAppConfirmedInstalled(rawPkg: String, versionName: String? = null) {
+        val pkg = resolveFullWatchPackageName(rawPkg)
+        if (pkg.isEmpty()) return
+        val added = p2pConfirmedPackages.add(pkg)
+        val cleanVer = versionName?.trim().orEmpty()
+        val verChanged = cleanVer.isNotEmpty() && installedVersionByPkg[pkg] != cleanVer
+        if (verChanged) {
+            installedVersionByPkg[pkg] = cleanVer
+        }
+        if (added || verChanged) persistConfirmedInstalledApps()
+        val cur = _uiState.value.installedApps
+        if (added || verChanged || cur.none { it.packageName == pkg }) {
+            _uiState.value = _uiState.value.copy(installedApps = mergeConfirmedInstalledApps(cur))
+        }
+    }
+
+    private fun markWatchAppRemoved(rawPkg: String) {
+        val pkg = resolveFullWatchPackageName(rawPkg)
+        if (pkg.isEmpty()) return
+        val removedPkg = p2pConfirmedPackages.remove(pkg)
+        val removedVer = installedVersionByPkg.remove(pkg) != null
+        if (removedPkg || removedVer) persistConfirmedInstalledApps()
+        val filtered = _uiState.value.installedApps.filterNot { it.packageName == pkg }
+        _uiState.value = _uiState.value.copy(installedApps = filtered)
+    }
+
+    private fun mergeConfirmedInstalledApps(raw: List<WatchApps.InstalledApp>): List<WatchApps.InstalledApp> {
+        val byPkg = LinkedHashMap<String, WatchApps.InstalledApp>()
+        var versionsUpdated = false
+        for (app in raw) {
+            val cleanPkg = resolveFullWatchPackageName(app.packageName, app.name)
+            if (cleanPkg.isNotEmpty()) {
+                val rawVer = app.version.trim().takeIf { it.isNotEmpty() && it != "aktiv" }
+                if (rawVer != null && installedVersionByPkg[cleanPkg] != rawVer) {
+                    installedVersionByPkg[cleanPkg] = rawVer
+                    versionsUpdated = true
+                }
+                val bestVer = rawVer ?: installedVersionByPkg[cleanPkg].orEmpty()
+                byPkg[cleanPkg] = app.copy(packageName = cleanPkg, version = bestVer)
+            }
+        }
+        if (versionsUpdated) persistConfirmedInstalledApps()
+        for (pkg in p2pConfirmedPackages) {
+            if (pkg !in byPkg) {
+                val label = when (pkg) {
+                    WatchBinParser.MARSTEK_WATCH_PACKAGE -> "Marstek"
+                    WatchBinParser.LIBRE_WATCH_PACKAGE -> "Libre"
+                    else -> pkg.substringAfterLast('.')
+                }
+                byPkg[pkg] = WatchApps.InstalledApp(
+                    packageName = pkg,
+                    name = label,
+                    version = installedVersionByPkg[pkg].orEmpty()
+                )
+            }
+        }
+        return byPkg.values.toList()
+    }
+
     fun refreshInstalledApps() {
         if (!session.isPaired) return
         scope.launch {
-            val apps = runCatching { session.installedApps() }.getOrDefault(emptyList())
-            _uiState.value = _uiState.value.copy(installedApps = apps)
+            val apps = runCatching { session.installedApps() }.getOrNull()
+            // Do NOT send P2P.Kind.PING probes here: on GT 2 Pro (LiteOS 2.0), P2P.PING
+            // wakes the watch and auto-launches the target watch app!
+            apps?.forEach {
+                val resolved = resolveFullWatchPackageName(it.packageName, it.name)
+                if (resolved.isNotEmpty()) {
+                    markWatchAppConfirmedInstalled(resolved, it.version)
+                }
+            }
+            if (apps != null && (apps.isNotEmpty() || _uiState.value.installedApps.isEmpty() || p2pConfirmedPackages.isNotEmpty())) {
+                val merged = mergeConfirmedInstalledApps(apps)
+                _uiState.value = _uiState.value.copy(installedApps = merged)
+            }
         }
     }
 
@@ -872,6 +1050,9 @@ class HuaweiBleManager(
             return
         }
         parsed.fingerprint?.let { knownFingerprints[parsed.packageName] = it }
+        if (parsed.versionName.isNotBlank()) {
+            pendingInstallVersionByPkg[parsed.packageName] = parsed.versionName
+        }
         scope.launch {
             _uiState.value = _uiState.value.copy(uploadProgress = 0.0, installStatusText = "Starte Upload…")
             try {
@@ -923,32 +1104,192 @@ class HuaweiBleManager(
     fun deleteWatchApp(packageName: String) {
         if (!session.isPaired) return
         scope.launch {
+            _uiState.value = _uiState.value.copy(installStatusText = "Deinstallation angefordert ($packageName)…")
             session.deleteApp(packageName)
+            // Do NOT blindly call markWatchAppRemoved(): wait for 0x2A/0x02 status 105 (removed)
+            // or 106 (failed) in session.onAppInstallStatus so the UI always reflects the real state.
             refreshInstalledApps()
         }
     }
 
-    fun isWatchAppRecentlyActive(windowMs: Long = 90_000L): Boolean =
-        lastWatchAppContactMs > 0L && (System.currentTimeMillis() - lastWatchAppContactMs) <= windowMs
+    fun isWatchAppRecentlyActive(packageName: String? = null, windowMs: Long = 90_000L): Boolean {
+        val ts = if (packageName != null) {
+            lastWatchAppContactByPkg[packageName] ?: 0L
+        } else {
+            lastWatchAppContactMs
+        }
+        return ts > 0L && (System.currentTimeMillis() - ts) <= windowMs
+    }
+
+    private fun handleWatchP2pPing(sourcePkg: String) {
+        val cleanPkg = resolveFullWatchPackageName(sourcePkg)
+        val now = System.currentTimeMillis()
+        lastWatchAppContactMs = now
+        if (cleanPkg.isNotEmpty()) {
+            lastWatchAppContactByPkg[cleanPkg] = now
+            markWatchAppConfirmedInstalled(cleanPkg)
+        }
+        appendLog(LogKind.RECEIVED, "⌚ P2P-Ping von $cleanPkg -> Live-Sync")
+        when (cleanPkg) {
+            WatchBinParser.MARSTEK_WATCH_PACKAGE -> {
+                if (hubStore.state.value.marstekAppEnabled) {
+                    requestMarstekRefresh(forceNetwork = true)
+                    scheduleFallbackPushIfNoUpdate(cleanPkg, now)
+                }
+            }
+            WatchBinParser.LIBRE_WATCH_PACKAGE -> {
+                if (hubStore.state.value.libreAppEnabled) {
+                    requestLibreRefresh(forceNetwork = true)
+                    scheduleFallbackPushIfNoUpdate(cleanPkg, now)
+                }
+            }
+            else -> {
+                if (hubStore.state.value.marstekAppEnabled) requestMarstekRefresh(forceNetwork = true)
+                if (hubStore.state.value.libreAppEnabled) requestLibreRefresh(forceNetwork = true)
+                if (cleanPkg.isNotEmpty()) scheduleFallbackPushIfNoUpdate(cleanPkg, now)
+            }
+        }
+    }
+
+    fun manualSyncMarstekToWatch() {
+        val now = System.currentTimeMillis()
+        lastWatchAppContactMs = now
+        lastWatchAppContactByPkg[WatchBinParser.MARSTEK_WATCH_PACKAGE] = now
+        requestMarstekRefresh(forceNetwork = true)
+        if (session.isPaired) {
+            scheduleFallbackPushIfNoUpdate(WatchBinParser.MARSTEK_WATCH_PACKAGE, now, allowWake = true)
+        }
+    }
+
+    fun manualSyncLibreToWatch() {
+        val now = System.currentTimeMillis()
+        lastWatchAppContactMs = now
+        lastWatchAppContactByPkg[WatchBinParser.LIBRE_WATCH_PACKAGE] = now
+        requestLibreRefresh(forceNetwork = true)
+        if (session.isPaired) {
+            scheduleFallbackPushIfNoUpdate(WatchBinParser.LIBRE_WATCH_PACKAGE, now, allowWake = true)
+        }
+    }
+
+    private fun scheduleFallbackPushIfNoUpdate(
+        pkg: String,
+        triggerTs: Long,
+        allowWake: Boolean = false,
+        delayMs: Long = 6_000L
+    ) {
+        scope.launch {
+            delay(delayMs)
+            val lastPush = lastWatchPushSentMsByPkg[pkg] ?: 0L
+            if (session.isPaired && lastPush < triggerTs && isWatchAppRecentlyActive(pkg, windowMs = 25_000L)) {
+                pushSnapshotToWatch(destinationPkg = pkg, forceIfInactive = true, allowWake = allowWake)
+            }
+        }
+    }
+
+    /**
+     * GT 2 Pro (LiteOS 2.0, v303) fails Watch->Phone FeatureAbility.sendMsg with 2060,
+     * but automatically sends 0x09/0x0F whenever the user wakes/interacts with the watch.
+     * Probing with P2P.Kind.DATA (never PING!) does NOT wake a closed app (returns 0xCE silently),
+     * and returns 0xCF as soon as the user actually opens the Marstek watch app.
+     */
+    private fun onWatchActivityDetected() {
+        // Presence loop already runs every 3s using silent P2P.Kind.DATA; nothing extra needed.
+    }
+
+    private suspend fun checkOpenWatchAppsOnce() {
+        if (!session.isPaired) return
+        if (_uiState.value.uploadProgress != null) return
+        val curSt = hubStore.state.value
+        val marstekPkg = WatchBinParser.MARSTEK_WATCH_PACKAGE
+        val librePkg = WatchBinParser.LIBRE_WATCH_PACKAGE
+
+        if (curSt.marstekAppEnabled) {
+            val isOpen = probeWatchAppOpenSilent(marstekPkg)
+            val ts = System.currentTimeMillis()
+            if (isOpen) {
+                lastWatchAppContactMs = ts
+                lastWatchAppContactByPkg[marstekPkg] = ts
+                if (!marstekWasOpenOnWatch || (ts - lastMarstekOpenSyncMs) >= 15_000L) {
+                    marstekWasOpenOnWatch = true
+                    lastMarstekOpenSyncMs = ts
+                    appendLog(LogKind.INFO, "⌚ Marstek auf Uhr geöffnet erkannt (0xCF) — hole Live-Daten…")
+                    requestMarstekRefresh(forceNetwork = true)
+                    scheduleFallbackPushIfNoUpdate(marstekPkg, ts, allowWake = false, delayMs = 4_000L)
+                }
+            } else if (marstekWasOpenOnWatch) {
+                marstekWasOpenOnWatch = false
+            }
+        }
+
+        if (curSt.libreAppEnabled && _uiState.value.installedApps.any { it.packageName == librePkg }) {
+            val isOpen = probeWatchAppOpenSilent(librePkg)
+            val ts = System.currentTimeMillis()
+            if (isOpen) {
+                lastWatchAppContactMs = ts
+                lastWatchAppContactByPkg[librePkg] = ts
+                if (!libreWasOpenOnWatch || (ts - lastLibreOpenSyncMs) >= 15_000L) {
+                    libreWasOpenOnWatch = true
+                    lastLibreOpenSyncMs = ts
+                    appendLog(LogKind.INFO, "⌚ Libre auf Uhr geöffnet erkannt (0xCF) — hole Live-Daten…")
+                    requestLibreRefresh(forceNetwork = true)
+                    scheduleFallbackPushIfNoUpdate(librePkg, ts, allowWake = false, delayMs = 4_000L)
+                }
+            } else if (libreWasOpenOnWatch) {
+                libreWasOpenOnWatch = false
+            }
+        }
+    }
+
+    private suspend fun probeWatchAppOpenSilent(pkg: String): Boolean {
+        val fingerprint = knownFingerprints[pkg]
+            ?: _uiState.value.bundledApps.firstOrNull { it.packageName == pkg }?.fingerprint
+            ?: _uiState.value.selectedApp?.takeIf { it.packageName == pkg }?.fingerprint
+            ?: _uiState.value.bundledApp?.takeIf { it.packageName == pkg }?.fingerprint
+            ?: return false
+        return p2pMutex.withLock {
+            val reply = runCatching {
+                session.p2p(
+                    kind = P2P.Kind.DATA,
+                    source = WatchBinParser.PHONE_PACKAGE,
+                    destination = pkg,
+                    sourceFingerprint = WatchBinParser.PHONE_FINGERPRINT,
+                    destinationFingerprint = fingerprint,
+                    data = """{"t":"p"}""".toByteArray(Charsets.UTF_8),
+                    timeoutMs = 2_000L
+                )
+            }.getOrNull()
+            reply != null && (reply.code == null || reply.code == P2P.Code.OK)
+        }
+    }
 
     private fun handleWatchP2pMessage(sourcePkg: String, data: ByteArray) {
-        lastWatchAppContactMs = System.currentTimeMillis()
+        val cleanPkg = resolveFullWatchPackageName(sourcePkg)
+        val now = System.currentTimeMillis()
+        lastWatchAppContactMs = now
+        if (cleanPkg.isNotEmpty()) {
+            lastWatchAppContactByPkg[cleanPkg] = now
+            markWatchAppConfirmedInstalled(cleanPkg)
+        }
         val text = data.toString(Charsets.UTF_8)
-        appendLog(LogKind.RECEIVED, "⌚ P2P von $sourcePkg: $text")
+        appendLog(LogKind.RECEIVED, "⌚ P2P von $cleanPkg: $text")
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val reportedVer = json.optString("ver", "").trim()
+        if (cleanPkg.isNotEmpty() && reportedVer.isNotEmpty()) {
+            markWatchAppConfirmedInstalled(cleanPkg, reportedVer)
+        }
         val appHint = json.optString("app", "").lowercase(Locale.ROOT)
         when (json.optString("t")) {
             "sync", "hello" -> {
                 val force = json.optInt("f", 0) == 1
                 scope.launch {
-                    pushSnapshotToWatch(destinationPkg = sourcePkg, forceIfInactive = true)
+                    pushSnapshotToWatch(destinationPkg = cleanPkg, forceIfInactive = true)
                 }
                 when {
-                    sourcePkg == WatchBinParser.LIBRE_WATCH_PACKAGE || appHint == "libre" -> {
+                    cleanPkg == WatchBinParser.LIBRE_WATCH_PACKAGE || appHint == "libre" -> {
                         // Libre opened on watch -> sync immediately
                         requestLibreRefresh(forceNetwork = true)
                     }
-                    sourcePkg == WatchBinParser.MARSTEK_WATCH_PACKAGE || appHint == "marstek" -> {
+                    cleanPkg == WatchBinParser.MARSTEK_WATCH_PACKAGE || appHint == "marstek" -> {
                         requestMarstekRefresh(forceNetwork = force || true)
                     }
                     else -> {
@@ -989,6 +1330,7 @@ class HuaweiBleManager(
         if (!hubStore.state.value.marstekAppEnabled) return
         val marstekIntent = Intent("de.rapsland.marstekbeyond.ACTION_WATCH_HUB_REQUEST").apply {
             setPackage("de.rapsland.marstekbeyond")
+            addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             putExtra("forceNetwork", forceNetwork)
         }
         runCatching { context.sendBroadcast(marstekIntent) }
@@ -1004,6 +1346,12 @@ class HuaweiBleManager(
     private fun startPeriodicSourceRefreshLoop() {
         periodicRefreshJob?.cancel()
         periodicRefreshJob = scope.launch {
+            // Clear any leftover silent Marstek notification from previous version
+            val leftoverId = watchAppsPrefs.getInt(KEY_SILENT_MARSTEK_NOTIF_ID, -1)
+            if (leftoverId > 0) {
+                session.dismissWatchNotification(leftoverId, WatchNotification.TYPE_OTHER_APP)
+                watchAppsPrefs.edit().remove(KEY_SILENT_MARSTEK_NOTIF_ID).apply()
+            }
             var lastLibreSyncMs = System.currentTimeMillis()
             var lastMarstekSyncMs = System.currentTimeMillis()
             var lastWeatherSyncMs = System.currentTimeMillis()
@@ -1053,75 +1401,23 @@ class HuaweiBleManager(
     }
 
     private fun startWatchAppPresenceLoop() {
+        // Uses strictly P2P.Kind.DATA ({"t":"p"}) — NEVER P2P.Kind.PING!
+        // On GT 2 Pro (LiteOS 2.0), Kind.DATA returns 0xCE silently when the watch app is closed
+        // without launching it, and returns 0xCF as soon as the user opens the watch app.
         presenceJob?.cancel()
         presenceJob = scope.launch {
-            var wasOpen = false
-            var lastPushMs = 0L
+            delay(3_000L)
             while (session.isPaired) {
-                val intervalSec = hubStore.state.value.watchPushIntervalSeconds
-                if (intervalSec <= 0) {
-                    wasOpen = false
-                    delay(5_000L)
-                    continue
-                }
-                val intervalMs = intervalSec * 1000L
-                var elapsedMs = 0L
-                while (session.isPaired && elapsedMs < intervalMs) {
-                    val currentInterval = hubStore.state.value.watchPushIntervalSeconds
-                    if (currentInterval <= 0 || currentInterval != intervalSec) break
-                    val step = minOf(5_000L, intervalMs - elapsedMs)
-                    delay(step)
-                    elapsedMs += step
-                }
-                if (!session.isPaired) break
-                val activeIntervalSec = hubStore.state.value.watchPushIntervalSeconds
-                if (activeIntervalSec <= 0) {
-                    wasOpen = false
-                    continue
-                }
-                val destinationPkg = _uiState.value.selectedApp?.packageName
-                    ?: _uiState.value.bundledApp?.packageName
-                    ?: WatchBinParser.DEFAULT_WATCH_PACKAGE
-                val fingerprint = knownFingerprints[destinationPkg]
-                    ?: _uiState.value.selectedApp?.takeIf { it.packageName == destinationPkg }?.fingerprint
-                    ?: _uiState.value.bundledApp?.takeIf { it.packageName == destinationPkg }?.fingerprint
-                    ?: continue
-
-                val isOpen = p2pMutex.withLock {
-                    runCatching {
-                        val reply = session.p2p(
-                            kind = P2P.Kind.PING,
-                            source = WatchBinParser.PHONE_PACKAGE,
-                            destination = destinationPkg,
-                            sourceFingerprint = WatchBinParser.PHONE_FINGERPRINT,
-                            destinationFingerprint = fingerprint,
-                            timeoutMs = 2_000L
-                        )
-                        reply.code == P2P.Code.PING_REPLY
-                    }.getOrDefault(false)
-                }
-
-                val now = System.currentTimeMillis()
-                if (isOpen) {
-                    if (!wasOpen) {
-                        wasOpen = true
-                        lastPushMs = now
-                        requestSourceAppRefresh(forceNetwork = false)
-                        pushSnapshotToWatch(destinationPkg = destinationPkg, forceIfInactive = false)
-                    } else if (now - lastPushMs >= activeIntervalSec * 1000L) {
-                        lastPushMs = now
-                        pushSnapshotToWatch(destinationPkg = destinationPkg, forceIfInactive = false)
-                    }
-                } else {
-                    wasOpen = false
-                }
+                runCatching { checkOpenWatchAppsOnce() }
+                delay(3_000L)
             }
         }
     }
 
     fun pushSnapshotToWatch(
         destinationPkg: String? = null,
-        forceIfInactive: Boolean = false
+        forceIfInactive: Boolean = false,
+        allowWake: Boolean = false
     ) {
         if (!session.isPaired) return
         val targets = if (destinationPkg != null) {
@@ -1150,6 +1446,9 @@ class HuaweiBleManager(
         val bytes = payload.toByteArray(Charsets.UTF_8)
         scope.launch {
             for (pkg in targets) {
+                if (!forceIfInactive && !isWatchAppRecentlyActive(pkg, windowMs = 25_000L)) {
+                    continue
+                }
                 val fingerprint = knownFingerprints[pkg]
                     ?: _uiState.value.bundledApps.firstOrNull { it.packageName == pkg }?.fingerprint
                     ?: _uiState.value.selectedApp?.takeIf { it.packageName == pkg }?.fingerprint
@@ -1162,7 +1461,7 @@ class HuaweiBleManager(
                 }
                 p2pMutex.withLock {
                     runCatching {
-                        val reply = session.p2p(
+                        var reply = session.p2p(
                             kind = P2P.Kind.DATA,
                             source = WatchBinParser.PHONE_PACKAGE,
                             destination = pkg,
@@ -1171,10 +1470,39 @@ class HuaweiBleManager(
                             data = bytes,
                             timeoutMs = 5_000L
                         )
+                        // On GT 2 Pro (LiteOS 2.0), P2P.DATA returns 0xCE (206) when the watch app
+                        // is closed. Only for explicit smartphone manual sync (allowWake=true),
+                        // send a single P2P.PING to wake the watch app and retry P2P.DATA once.
+                        if (allowWake && reply.code == 0xCE) {
+                            appendLog(LogKind.INFO, "⌚ Wecke Uhr-App ($pkg) für manuellen Sync…")
+                            runCatching {
+                                session.p2p(
+                                    kind = P2P.Kind.PING,
+                                    source = WatchBinParser.PHONE_PACKAGE,
+                                    destination = pkg,
+                                    sourceFingerprint = WatchBinParser.PHONE_FINGERPRINT,
+                                    destinationFingerprint = fingerprint,
+                                    timeoutMs = 2_500L
+                                )
+                            }
+                            delay(2_500L)
+                            reply = session.p2p(
+                                kind = P2P.Kind.DATA,
+                                source = WatchBinParser.PHONE_PACKAGE,
+                                destination = pkg,
+                                sourceFingerprint = WatchBinParser.PHONE_FINGERPRINT,
+                                destinationFingerprint = fingerprint,
+                                data = bytes,
+                                timeoutMs = 5_000L
+                            )
+                        }
                         if (reply.code == null || reply.code == P2P.Code.OK) {
+                            markWatchAppConfirmedInstalled(pkg)
+                            lastWatchPushSentMsByPkg[pkg] = System.currentTimeMillis()
                             hubStore.recordWatchPush()
                             appendLog(LogKind.SENT, "P2P -> $pkg (${bytes.size} B)")
                         } else {
+                            if (reply.code == 0xC8) markWatchAppRemoved(pkg)
                             appendLog(LogKind.INFO, "Uhr-App ($pkg) geschlossen oder Code 0x%X".format(reply.code))
                         }
                     }.onFailure { err ->
@@ -1911,5 +2239,8 @@ class HuaweiBleManager(
 
     companion object {
         private const val CLI_TAG = "BeyondGlanceCLI"
+        private const val KEY_CONFIRMED_WATCH_APPS = "confirmed_watch_apps_csv"
+        private const val KEY_INSTALLED_WATCH_VERSIONS = "installed_watch_versions_csv"
+        private const val KEY_SILENT_MARSTEK_NOTIF_ID = "silent_marstek_notif_id"
     }
 }

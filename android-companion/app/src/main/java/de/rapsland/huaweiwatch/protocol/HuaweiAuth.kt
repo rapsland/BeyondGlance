@@ -1,6 +1,10 @@
 package de.rapsland.huaweiwatch.protocol
 
+import android.os.Build
 import org.json.JSONObject
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
 
 enum class PairingMethod(val labelDe: String, val subtitleDe: String) {
     AUTOMATIC("Automatisch (Empfohlen)", "Verwendet automatisch die von der Uhr gemeldete Methode"),
@@ -445,20 +449,67 @@ object ProductInfo {
 
 object PhoneInfo {
     const val COMMAND_ID = 0x10
+    const val DEFAULT_APP_VERSION_NAME = "17.0.10.300"
+    const val DEFAULT_APP_VERSION_CODE = 1_700_010_300
+
+    data class DeviceDetails(
+        val board: String = safeBuildField { Build.BOARD }.ifBlank { "unknown" },
+        val brand: String = safeBuildField { Build.BRAND }.ifBlank { "Android" },
+        val device: String = safeBuildField { Build.DEVICE }.ifBlank { "unknown" },
+        val model: String = safeBuildField { Build.MODEL }.ifBlank { "Android" },
+        val hardware: String = safeBuildField { Build.HARDWARE }.ifBlank { "qcom" },
+        val product: String = safeBuildField { Build.PRODUCT }.ifBlank { "unknown" },
+        val manufacturer: String = safeBuildField { Build.MANUFACTURER }.ifBlank { "Android" },
+        val osRelease: String = safeBuildField { Build.VERSION.RELEASE }.ifBlank { "14" },
+        val sdkInt: Int = runCatching { Build.VERSION.SDK_INT }.getOrDefault(34).takeIf { it > 0 } ?: 34,
+        val appVersionName: String = DEFAULT_APP_VERSION_NAME,
+        val appVersionCode: Int = DEFAULT_APP_VERSION_CODE,
+        val countryIso: String = runCatching { Locale.getDefault().country.lowercase(Locale.ROOT) }.getOrDefault("").ifBlank { "de" },
+        val nowMs: Long = System.currentTimeMillis(),
+        val timeZone: TimeZone = TimeZone.getDefault()
+    )
+
+    private inline fun safeBuildField(getter: () -> String?): String =
+        runCatching { getter()?.trim().orEmpty() }.getOrDefault("")
+
+    fun encodeTimeZone(nowMs: Long, timeZone: TimeZone): ByteArray {
+        val offsetMinutes = timeZone.getOffset(nowMs) / 60_000
+        val hours = offsetMinutes / 60
+        val mins = abs(offsetMinutes % 60)
+        val hoursByte = if (offsetMinutes < 0) (128 + abs(hours)) else hours
+        return byteArrayOf(hoursByte.toByte(), mins.toByte())
+    }
 
     fun requestedTags(tlv: HuaweiTLV): List<Int>? {
         if (tlv.items.size == 1 && tlv.intValue(0x7F) == HuaweiPacket.RESULT_SUCCESS) return null
         return tlv.items.map { it.tag }
     }
 
-    fun answer(tags: List<Int>): HuaweiTLV {
+    fun answer(tags: List<Int>, details: DeviceDetails = DeviceDetails()): HuaweiTLV {
         var tlv = HuaweiTLV()
         for (tag in tags) {
             tlv = when (tag) {
                 0x00, 0x0F -> tlv
-                0x02, 0x04, 0x15 -> tlv.with(tag)
-                0x08 -> tlv.with(tag, "14".toByteArray(Charsets.UTF_8))
-                0x11 -> tlv.with(tag, intToBigEndian32(1_600_103_320))
+                0x01 -> tlv.with(tag, details.board.toByteArray(Charsets.UTF_8))
+                0x02 -> tlv.with(tag, details.brand.toByteArray(Charsets.UTF_8))
+                0x03 -> tlv.with(tag, details.device.toByteArray(Charsets.UTF_8))
+                0x04 -> tlv.with(tag, details.model.toByteArray(Charsets.UTF_8))
+                0x05 -> tlv.with(tag, details.hardware.toByteArray(Charsets.UTF_8))
+                0x06 -> tlv.with(tag, details.product.toByteArray(Charsets.UTF_8))
+                0x07 -> tlv.with(tag, details.manufacturer.toByteArray(Charsets.UTF_8))
+                0x08 -> tlv.with(tag, details.osRelease.toByteArray(Charsets.UTF_8))
+                0x09 -> tlv.with(tag, byteArrayOf((details.sdkInt and 0xFF).toByte()))
+                0x0A -> tlv.with(tag, details.appVersionName.toByteArray(Charsets.UTF_8))
+                0x0B -> tlv.with(tag, intToBigEndian32((details.nowMs / 1000L).toInt()))
+                0x0C -> tlv.with(tag, encodeTimeZone(details.nowMs, details.timeZone))
+                0x0D -> tlv.with(tag, byteArrayOf(0x02)) // Phone OS type = Android (Huawei Health odx/odz)
+                0x0E -> tlv.with(tag, byteArrayOf(0x01)) // App type = Huawei Health (Huawei Health odx/odz)
+                0x10 -> tlv.with(tag, byteArrayOf(0x00)) // EMUI API level (0 on non-EMUI Android)
+                0x11 -> tlv.with(tag, intToBigEndian32(details.appVersionCode))
+                0x12 -> tlv.with(tag, details.countryIso.toByteArray(Charsets.UTF_8))
+                0x13 -> tlv.with(tag, byteArrayOf(0x00)) // isHarmony = false
+                0x14, 0x15 -> tlv.with(tag) // harmonyVersion / harmonyApi empty
+                0x16 -> tlv.with(tag, byteArrayOf(0x01)) // START_ACTIVITIES_FROM_BACKGROUND capability
                 else -> tlv.with(tag, byteArrayOf(0x00))
             }
         }

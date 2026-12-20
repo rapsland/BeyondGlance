@@ -3,8 +3,8 @@
     "bundleName": "de.rapsland.beyondglance.libre",
     "vendor": "rapsland",
     "version": {
-      "code": 1000000,
-      "name": "1.0.0"
+      "code": 1000001,
+      "name": "1.0.1"
     },
     "apiVersion": {
       "compatible": 3,

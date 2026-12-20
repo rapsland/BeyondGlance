@@ -9,6 +9,7 @@ import de.rapsland.huaweiwatch.protocol.HuaweiTLV
 import de.rapsland.huaweiwatch.protocol.LinkInfo
 import de.rapsland.huaweiwatch.protocol.P2P
 import de.rapsland.huaweiwatch.protocol.ParseResult
+import de.rapsland.huaweiwatch.protocol.PhoneInfo
 import de.rapsland.huaweiwatch.protocol.SecurityNegotiation
 import de.rapsland.huaweiwatch.protocol.VarInt
 import de.rapsland.huaweiwatch.protocol.WatchBinParser
@@ -372,5 +373,45 @@ class HuaweiProtocolTest {
         assertEquals(256, chunk.offset)
         assertEquals(2, chunk.psn)
         assertArrayEquals(byteArrayOf(0xAA.toByte(), 0xBB.toByte()), chunk.payload)
+    }
+
+    @Test
+    fun phoneInfoAnswerMatchesHuaweiHealthAndroidTags() {
+        val details = PhoneInfo.DeviceDetails(
+            board = "duchamp",
+            brand = "POCO",
+            device = "duchamp",
+            model = "2311DRK48G",
+            hardware = "mt6897",
+            product = "duchamp_eea",
+            manufacturer = "Xiaomi",
+            osRelease = "14",
+            sdkInt = 34,
+            appVersionName = "17.0.10.300",
+            appVersionCode = 1_700_010_300,
+            countryIso = "de",
+            nowMs = 1_764_696_000_000L,
+            timeZone = TimeZone.getTimeZone("GMT+01:00")
+        )
+        val tags = (0x01..0x16).toList()
+        val answer = PhoneInfo.answer(tags, details)
+
+        assertEquals("duchamp", answer.value(0x01)?.toString(Charsets.UTF_8))
+        assertEquals("2311DRK48G", answer.value(0x04)?.toString(Charsets.UTF_8))
+        assertEquals("14", answer.value(0x08)?.toString(Charsets.UTF_8))
+        assertEquals(34, answer.intValue(0x09))
+        assertEquals("17.0.10.300", answer.value(0x0A)?.toString(Charsets.UTF_8))
+        assertEquals(1_764_696_000, answer.intValue(0x0B))
+        assertEquals(0x0100, answer.intValue(0x0C))
+        assertEquals(0x02, answer.intValue(0x0D))
+        assertEquals(0x01, answer.intValue(0x0E))
+        assertEquals(null, answer.value(0x0F))
+        assertEquals(0x00, answer.intValue(0x10))
+        assertEquals(1_700_010_300, answer.intValue(0x11))
+        assertEquals("de", answer.value(0x12)?.toString(Charsets.UTF_8))
+        assertEquals(0x00, answer.intValue(0x13))
+        assertEquals(0, answer.value(0x14)?.size)
+        assertEquals(0, answer.value(0x15)?.size)
+        assertEquals(0x01, answer.intValue(0x16))
     }
 }

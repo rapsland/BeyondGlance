@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,7 +49,9 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -63,6 +66,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -743,8 +747,20 @@ internal fun WatchAppSettingsScreen(
     val strings = LocalStrings.current
     val libreBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE }
     val marstekBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE }
-    val libreInstalled = ble.installedApps.any { it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE }
-    val marstekInstalled = ble.installedApps.any { it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE }
+    val libreInstalled = ble.installedApps.any {
+        it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE ||
+            WatchBinParser.LIBRE_WATCH_PACKAGE.startsWith(it.packageName) && it.packageName.length >= 28
+    }
+    val marstekInstalled = ble.installedApps.any {
+        it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE ||
+            WatchBinParser.MARSTEK_WATCH_PACKAGE.startsWith(it.packageName) && it.packageName.length >= 28
+    }
+
+    LaunchedEffect(ble.isPaired) {
+        if (ble.isPaired) {
+            bleManager.refreshInstalledApps()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -777,10 +793,42 @@ internal fun WatchAppSettingsScreen(
             }
         }
 
-        // Separate Watch Apps: Libre & Marstek (enable/disable + install + manual sync)
+        // Separate Watch Apps: Libre & Marstek (enable/disable + install + remove + manual sync)
+        var pendingRemoveApp by remember { mutableStateOf<Pair<String, String>?>(null) }
+        pendingRemoveApp?.let { (appLabel, pkgToRemove) ->
+            AlertDialog(
+                onDismissRequest = { pendingRemoveApp = null },
+                title = { Text(strings.removeApp) },
+                text = { Text("$appLabel ($pkgToRemove)") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            bleManager.deleteWatchApp(pkgToRemove)
+                            Toast.makeText(context, "${strings.removeApp}: $appLabel", Toast.LENGTH_SHORT).show()
+                            pendingRemoveApp = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFDC2626),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text(strings.removeApp)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRemoveApp = null }) {
+                        Text(strings.cancel)
+                    }
+                }
+            )
+        }
+
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(strings.watchAppsSectionTitle, fontWeight = FontWeight.SemiBold, color = Color(0xFFF9FAFB))
+
+                val libreInstalledApp = ble.installedApps.firstOrNull { it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE }
+                val marstekInstalledApp = ble.installedApps.firstOrNull { it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE }
 
                 // Libre Watch App
                 SwitchRow(
@@ -789,12 +837,15 @@ internal fun WatchAppSettingsScreen(
                     checked = hub.libreAppEnabled,
                     onCheckedChange = { store.setLibreAppEnabled(it) }
                 )
+                WatchAppVersionBadgeRow(
+                    installed = libreInstalled,
+                    installedVersion = libreInstalledApp?.version?.takeIf { it.isNotBlank() && it != "aktiv" },
+                    latestVersion = libreBin?.versionName?.takeIf { it.isNotBlank() },
+                    strings = strings
+                )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = {
-                            bleManager.requestLibreRefresh(forceNetwork = true)
-                            if (ble.isPaired) bleManager.pushSnapshotToWatch(forceIfInactive = true)
-                        },
+                        onClick = { bleManager.manualSyncLibreToWatch() },
                         enabled = hub.libreAppEnabled,
                         modifier = Modifier.weight(1f)
                     ) {
@@ -810,6 +861,17 @@ internal fun WatchAppSettingsScreen(
                         }
                     }
                 }
+                OutlinedButton(
+                    onClick = {
+                        pendingRemoveApp = strings.libreAppTitle to WatchBinParser.LIBRE_WATCH_PACKAGE
+                    },
+                    enabled = ble.isPaired,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF87171)),
+                    border = BorderStroke(1.dp, if (ble.isPaired) Color(0xFF7F1D1D) else Color(0xFF1F2937))
+                ) {
+                    Text(strings.removeApp, maxLines = 1)
+                }
 
                 HorizontalDivider(color = Color(0xFF1F2937))
 
@@ -820,12 +882,15 @@ internal fun WatchAppSettingsScreen(
                     checked = hub.marstekAppEnabled,
                     onCheckedChange = { store.setMarstekAppEnabled(it) }
                 )
+                WatchAppVersionBadgeRow(
+                    installed = marstekInstalled,
+                    installedVersion = marstekInstalledApp?.version?.takeIf { it.isNotBlank() && it != "aktiv" },
+                    latestVersion = marstekBin?.versionName?.takeIf { it.isNotBlank() },
+                    strings = strings
+                )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = {
-                            bleManager.requestMarstekRefresh(forceNetwork = true)
-                            if (ble.isPaired) bleManager.pushSnapshotToWatch(forceIfInactive = true)
-                        },
+                        onClick = { bleManager.manualSyncMarstekToWatch() },
                         enabled = hub.marstekAppEnabled,
                         modifier = Modifier.weight(1f)
                     ) {
@@ -839,6 +904,29 @@ internal fun WatchAppSettingsScreen(
                         ) {
                             Text(strings.installApp, maxLines = 1)
                         }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        pendingRemoveApp = strings.marstekAppTitle to WatchBinParser.MARSTEK_WATCH_PACKAGE
+                    },
+                    enabled = ble.isPaired,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF87171)),
+                    border = BorderStroke(1.dp, if (ble.isPaired) Color(0xFF7F1D1D) else Color(0xFF1F2937))
+                ) {
+                    Text(strings.removeApp, maxLines = 1)
+                }
+
+                if (ble.uploadProgress != null || !ble.installStatusText.isNullOrBlank()) {
+                    HorizontalDivider(color = Color(0xFF1F2937))
+                    ble.installStatusText?.let { statusTxt ->
+                        val statusColor = when {
+                            statusTxt.contains("fehlgeschlagen", ignoreCase = true) || statusTxt.contains("Fehler", ignoreCase = true) -> Color(0xFFF87171)
+                            statusTxt.contains("INSTALLIERT", ignoreCase = true) || statusTxt.contains("Deinstalliert", ignoreCase = true) -> Color(0xFF34D399)
+                            else -> Color(0xFF38BDF8)
+                        }
+                        Text(statusTxt, fontSize = 12.sp, color = statusColor)
                     }
                 }
 
@@ -877,6 +965,7 @@ internal fun WatchAppSettingsScreen(
                 Text(strings.marstekIntervalLabel, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF9FAFB))
                 val marstekPresets = listOf(
                     0 to strings.manualOnly,
+                    15 to String.format(strings.everyMinutes, 15),
                     30 to String.format(strings.everyMinutes, 30),
                     60 to String.format(strings.everyMinutes, 60)
                 )
@@ -916,6 +1005,63 @@ internal fun WatchAppSettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Demo-Daten laden & Vorschau testen")
+        }
+    }
+}
+
+@Composable
+private fun WatchAppVersionBadgeRow(
+    installed: Boolean,
+    installedVersion: String?,
+    latestVersion: String?,
+    strings: AppStrings
+) {
+    val watchText = when {
+        !installed -> strings.notInstalledLabel
+        !installedVersion.isNullOrBlank() -> "v$installedVersion"
+        else -> strings.versionUnknown
+    }
+    val latestText = if (!latestVersion.isNullOrBlank()) "v$latestVersion" else "—"
+    val isUpToDate = installed && !installedVersion.isNullOrBlank() && installedVersion == latestVersion
+    val hasUpdate = installed && !latestVersion.isNullOrBlank() && installedVersion != latestVersion
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF0F172A), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "${strings.watchVersionLabel}: $watchText",
+                fontSize = 12.sp,
+                color = if (installed) Color(0xFFE5E7EB) else Color(0xFF9CA3AF)
+            )
+            Text(
+                "${strings.latestVersionLabel}: $latestText",
+                fontSize = 12.sp,
+                color = Color(0xFF38BDF8)
+            )
+        }
+        when {
+            isUpToDate -> {
+                Text(
+                    strings.upToDateLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF34D399)
+                )
+            }
+            hasUpdate -> {
+                Text(
+                    strings.updateAvailableLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFFBBF24)
+                )
+            }
         }
     }
 }

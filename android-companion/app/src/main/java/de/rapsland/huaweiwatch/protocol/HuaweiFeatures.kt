@@ -111,7 +111,7 @@ object WatchApps {
     }
 
     private fun text(tlv: HuaweiTLV, tag: Int): String =
-        tlv.value(tag)?.toString(Charsets.UTF_8).orEmpty()
+        tlv.value(tag)?.toString(Charsets.UTF_8)?.trimEnd('\u0000')?.trim().orEmpty()
 
     fun apiLevel(tlv: HuaweiTLV): Int? = groups(tlv).firstOrNull()?.intValue(0x04)
 

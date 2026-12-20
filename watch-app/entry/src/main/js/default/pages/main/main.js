@@ -168,6 +168,7 @@ export default {
         outLine: 'Out: -- W',
         gridLine: 'Netz: -- W',
         dailyLine: 'Heute: -- kWh',
+        marstekTimeText: 'Stand: --:--',
         b0h: 20, b0c: 0x374151,
         b1h: 20, b1c: 0x374151,
         b2h: 20, b2c: 0x374151,
@@ -251,6 +252,7 @@ export default {
             this.pvLine = 'PV Solar: ' + pv + ' W';
             this.outLine = 'Ausgang: ' + outW + ' W';
             this.dailyLine = 'Heute PV: ' + (m.kwh || '0.0') + ' kWh';
+            this.marstekTimeText = 'Stand: ' + (m.mtm || m.tm || '--:--');
         }
 
         var lo = 70;

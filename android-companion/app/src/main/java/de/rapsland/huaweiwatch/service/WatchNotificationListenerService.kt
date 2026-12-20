@@ -1,17 +1,22 @@
 package de.rapsland.huaweiwatch.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.PendingIntent
+import android.app.Person
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.content.ContextCompat
 import de.rapsland.huaweiwatch.BeyondGlanceApp
 import de.rapsland.huaweiwatch.data.NotificationDefaults
 import java.util.concurrent.ConcurrentHashMap
@@ -46,7 +51,9 @@ class WatchNotificationListenerService : NotificationListenerService() {
         val notification = sbn.notification ?: return
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
-        val isCall = notification.category == Notification.CATEGORY_CALL
+        val isCall = notification.category == Notification.CATEGORY_CALL ||
+            notification.category == Notification.CATEGORY_MISSED_CALL ||
+            isDialerPackage(pkg)
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
             (notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
         if (isOngoing && !isCall) return
@@ -59,12 +66,23 @@ class WatchNotificationListenerService : NotificationListenerService() {
         }
 
         val extras = notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-        val body = (if (bigText.isNotEmpty()) bigText else normalText).take(512)
-        if (title.isEmpty() && body.isEmpty()) return
+        var body = (if (bigText.isNotEmpty()) bigText else normalText).take(512)
+        if (rawTitle.isEmpty() && body.isEmpty()) return
+
+        var title = rawTitle
+        if (isCall || looksLikePhoneNumber(rawTitle)) {
+            val resolvedName = resolveCallerDisplayName(extras, rawTitle, body)
+            if (!resolvedName.isNullOrBlank()) {
+                title = resolvedName
+                if (body.isBlank() && looksLikePhoneNumber(rawTitle)) {
+                    body = rawTitle
+                }
+            }
+        }
 
         val appLabel = resolveAppLabel(pkg)
         val sender = subText.ifBlank { appLabel }.take(64)
@@ -161,6 +179,114 @@ class WatchNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private fun isDialerPackage(pkg: String): Boolean =
+        pkg in DIALER_PACKAGES
+
+    private fun looksLikePhoneNumber(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.length < 4) return false
+        var digits = 0
+        for (ch in trimmed) {
+            when {
+                ch.isDigit() -> digits++
+                ch in PHONE_ALLOWED_CHARS -> Unit
+                else -> return false
+            }
+        }
+        return digits >= 4
+    }
+
+    private fun resolveCallerDisplayName(extras: Bundle, rawTitle: String, rawBody: String): String? {
+        // 1. Check Android CallStyle / People extras first (may already carry contact name or tel:/lookup URI)
+        val personCandidates = mutableListOf<Person>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            @Suppress("DEPRECATION")
+            val callPerson = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelable(Notification.EXTRA_CALL_PERSON, Person::class.java)
+            } else {
+                extras.getParcelable(Notification.EXTRA_CALL_PERSON)
+            }
+            if (callPerson != null) personCandidates.add(callPerson)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            val people = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelableArrayList(Notification.EXTRA_PEOPLE_LIST, Person::class.java)
+            } else {
+                extras.getParcelableArrayList(Notification.EXTRA_PEOPLE_LIST)
+            }
+            if (people != null) personCandidates.addAll(people)
+        }
+
+        for (person in personCandidates) {
+            val pName = person.name?.toString()?.trim().orEmpty()
+            if (pName.isNotEmpty() && !looksLikePhoneNumber(pName)) {
+                return pName
+            }
+            val uriStr = person.uri?.trim().orEmpty()
+            if (uriStr.startsWith("tel:", ignoreCase = true)) {
+                val tel = Uri.decode(uriStr.substring(4)).trim()
+                lookupContactByPhone(tel)?.let { return it }
+            } else if (uriStr.startsWith("content://com.android.contacts/", ignoreCase = true)) {
+                lookupContactByUri(Uri.parse(uriStr))?.let { return it }
+            }
+        }
+
+        // 2. Fallback: look up phone number from title or body via ContactsContract.PhoneLookup
+        if (looksLikePhoneNumber(rawTitle)) {
+            lookupContactByPhone(rawTitle)?.let { return it }
+        }
+        if (looksLikePhoneNumber(rawBody)) {
+            lookupContactByPhone(rawBody)?.let { return it }
+        }
+        return null
+    }
+
+    private fun lookupContactByPhone(phoneNumber: String): String? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        val cleaned = phoneNumber.trim().filter { it.isDigit() || it == '+' }
+        if (cleaned.length < 4) return null
+        val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(cleaned))
+        return runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun lookupContactByUri(contactUri: Uri): String? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return runCatching {
+            contentResolver.query(
+                contactUri,
+                arrayOf(ContactsContract.Contacts.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
     private fun resolveAppLabel(pkg: String): String {
         return runCatching {
             val pm = packageManager
@@ -176,6 +302,18 @@ class WatchNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val HUAWEI_HEALTH_PACKAGE = "com.huawei.health"
+        private const val PHONE_ALLOWED_CHARS = " +-().*/#"
+        private val DIALER_PACKAGES = setOf(
+            "com.google.android.dialer",
+            "com.android.dialer",
+            "com.android.incallui",
+            "com.android.phone",
+            "com.android.contacts",
+            "com.miui.contacts",
+            "com.samsung.android.dialer",
+            "com.samsung.android.incallui",
+            "com.huawei.contacts"
+        )
 
         data class ReplyableNotification(
             val key: String,

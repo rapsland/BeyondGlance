@@ -6,6 +6,7 @@ import android.content.Intent
 import de.rapsland.huaweiwatch.BeyondGlanceApp
 import de.rapsland.huaweiwatch.data.LibreSnapshot
 import de.rapsland.huaweiwatch.data.MarstekSnapshot
+import de.rapsland.huaweiwatch.protocol.WatchBinParser
 import kotlin.math.roundToInt
 
 class ExternalDataReceiver : BroadcastReceiver() {
@@ -51,6 +52,8 @@ class ExternalDataReceiver : BroadcastReceiver() {
             ACTION_MARSTEK_UPDATE -> {
                 val soc = intent.getFloatExtra("socPercent", -1f)
                 if (soc < 0f || soc > 100f) return
+                val prevUpdatedAtMs = app.hubStore.state.value.marstek.updatedAtMs
+                val incomingUpdatedAtMs = intent.getLongExtra("updatedAtMs", nowMs)
                 val socBars = intent.getStringExtra("socBarsCsv").orEmpty()
                     .split(",")
                     .mapNotNull { it.trim().toIntOrNull()?.takeIf { v -> v in 0..100 } }
@@ -71,14 +74,35 @@ class ExternalDataReceiver : BroadcastReceiver() {
                         dailyPvWh = intent.getLongExtra("dailyPvWh", 0L).coerceIn(0L, 500_000L),
                         statusLabel = intent.getStringExtra("statusLabel").orEmpty().take(64),
                         modeLabel = intent.getStringExtra("modeLabel").orEmpty().take(64),
-                        updatedAtMs = intent.getLongExtra("updatedAtMs", nowMs),
+                        updatedAtMs = incomingUpdatedAtMs,
                         socBars = socBars,
+                        socBarsStartLabel = intent.getStringExtra("socBarsStartLabel").orEmpty().take(12),
+                        socBarsMidLabel = intent.getStringExtra("socBarsMidLabel").orEmpty().take(12),
+                        socBarsEndLabel = intent.getStringExtra("socBarsEndLabel").orEmpty().take(12),
                         receivedAtMs = nowMs
                     )
                 )
                 val st = app.hubStore.state.value
-                if (st.marstekAppEnabled && (app.bleManager.isWatchAppRecentlyActive() || st.watchPushIntervalSeconds > 0)) {
-                    app.bleManager.pushSnapshotToWatch(forceIfInactive = false)
+                // Only push to the watch if the watch app itself actively requested a sync within
+                // the last 25 seconds — sending P2P.DATA when closed auto-launches the app on GT 2 Pro.
+                // Skip the immediate stale cached echo when MarstekBeyond is still fetching live data;
+                // push as soon as updatedAtMs advances (or if the data is already fresh <= 15s old).
+                val isStaleCachedEcho = prevUpdatedAtMs > 0L &&
+                    incomingUpdatedAtMs == prevUpdatedAtMs &&
+                    (nowMs - incomingUpdatedAtMs) > 15_000L
+                val marstekRequested = app.bleManager.isWatchAppRecentlyActive(WatchBinParser.MARSTEK_WATCH_PACKAGE, windowMs = 25_000L)
+                val legacyRequested = app.bleManager.isWatchAppRecentlyActive(WatchBinParser.DEFAULT_WATCH_PACKAGE, windowMs = 25_000L)
+                if (st.marstekAppEnabled && !isStaleCachedEcho && (marstekRequested || legacyRequested)) {
+                    val marstekTarget = if (legacyRequested && !marstekRequested) {
+                        WatchBinParser.DEFAULT_WATCH_PACKAGE
+                    } else {
+                        WatchBinParser.MARSTEK_WATCH_PACKAGE
+                    }
+                    app.bleManager.pushSnapshotToWatch(
+                        destinationPkg = marstekTarget,
+                        forceIfInactive = true,
+                        allowWake = false
+                    )
                 }
                 app.updateMirrorNotificationIfEnabled()
             }

@@ -67,6 +67,7 @@
             <text class="metric-main">{{gridLine}}</text>
             <text class="metric-main">{{dailyLine}}</text>
         </div>
+        <text class="detail-sub">{{marstekTimeText}}</text>
 
         <div class="btn-row">
             <div class="btn-sync" onclick="requestSync">

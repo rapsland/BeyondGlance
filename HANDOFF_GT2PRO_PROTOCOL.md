@@ -111,3 +111,7 @@ Beim Verbinden von Huawei Health (`17.0.10.300`) mit derselben GT 2 Pro wurden i
 
 ## 5. Status
 Alle Kernfunktionen für die Huawei Watch GT 2 Pro (inkl. aktuellem Wetter & 24h/8-Tage-Vorhersage) sind vollständig implementiert und live verifiziert.
+
+## 6. Aktuelle Erkenntnisse & Fehlervermeidung (LLM-lesbar)
+Für **alle Erkenntnisse aus Dez. 2026** (GT 2 Pro `2060`-Workaround per stillem `P2P.Kind.DATA`-Probe, 30-Zeichen-Paketnamenlimit in `0x2A/0x03`, Diagnose von Install-Fehler `103` bei `10%` vs `48–50%`, 14-Tage-Signaturablauf, `22px`-Font-Problem, gescheiterte Versuche & Verifizierungsbefehle) siehe:
+- [docs/GT2PRO_LESSONS_LEARNED.md](docs/GT2PRO_LESSONS_LEARNED.md)
