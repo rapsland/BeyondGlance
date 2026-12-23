@@ -90,6 +90,7 @@ class HubStore(context: Context) {
             watchPushIntervalSeconds = prefs.getInt(KEY_WATCH_PUSH_INTERVAL_SEC, 0).coerceAtLeast(0),
             appLanguage = prefs.getString(KEY_APP_LANGUAGE, "auto").orEmpty().ifBlank { "auto" },
             autoReconnectEnabled = prefs.getBoolean(KEY_AUTO_RECONNECT, true),
+            connectedNotificationEnabled = prefs.getBoolean(KEY_CONNECTED_NOTIFICATION, true),
             libreAppEnabled = prefs.getBoolean(KEY_LIBRE_APP_ENABLED, true),
             marstekAppEnabled = prefs.getBoolean(KEY_MARSTEK_APP_ENABLED, true),
             libreSyncIntervalMinutes = prefs.getInt(KEY_LIBRE_SYNC_MIN, 20).coerceAtLeast(0),
@@ -304,6 +305,11 @@ class HubStore(context: Context) {
     fun setAutoReconnectEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_RECONNECT, enabled).apply()
         _state.value = _state.value.copy(autoReconnectEnabled = enabled)
+    }
+
+    fun setConnectedNotificationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CONNECTED_NOTIFICATION, enabled).apply()
+        _state.value = _state.value.copy(connectedNotificationEnabled = enabled)
     }
 
     fun setLibreAppEnabled(enabled: Boolean) {
@@ -602,6 +608,7 @@ class HubStore(context: Context) {
         private const val KEY_WATCH_PUSH_INTERVAL_SEC = "watch_push_interval_sec"
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_AUTO_RECONNECT = "auto_reconnect_enabled"
+        private const val KEY_CONNECTED_NOTIFICATION = "connected_notification_enabled"
         private const val KEY_LIBRE_APP_ENABLED = "libre_app_enabled"
         private const val KEY_MARSTEK_APP_ENABLED = "marstek_app_enabled"
         private const val KEY_LIBRE_SYNC_MIN = "libre_sync_interval_min"

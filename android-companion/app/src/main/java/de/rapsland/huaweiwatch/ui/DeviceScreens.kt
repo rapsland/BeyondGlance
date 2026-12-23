@@ -222,6 +222,32 @@ internal fun DevicesTab(
                         )
                     }
                 }
+                HorizontalDivider(color = Color(0xFF1F2937))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { store.setConnectedNotificationEnabled(!hub.connectedNotificationEnabled) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = hub.connectedNotificationEnabled,
+                        onCheckedChange = { store.setConnectedNotificationEnabled(it) }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            strings.connectedNotificationTitle,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFF9FAFB)
+                        )
+                        Text(
+                            strings.connectedNotificationSubtitle,
+                            fontSize = 12.sp,
+                            color = Color(0xFF9CA3AF)
+                        )
+                    }
+                }
             }
         }
 

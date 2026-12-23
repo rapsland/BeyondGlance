@@ -321,7 +321,7 @@ private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (activeScreen) {
-                    Screen.SLEEP -> SleepDetailScreen(hubState)
+                    Screen.SLEEP -> SleepDetailScreen(hubState, bleState, app.bleManager)
                     Screen.ACTIVITY -> ActivityDetailScreen(hubState, bleState, app.bleManager)
                     Screen.HEART -> HeartRateDetailScreen(hubState)
                     Screen.SPO2_TEMP -> Spo2TempDetailScreen(hubState, bleState, app.bleManager)

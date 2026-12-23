@@ -130,6 +130,7 @@ class HuaweiBleManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var lastFullHealthSyncMs: Long = 0L
+    private var lastHealthRefreshStartedMs: Long = 0L
 
     private val writeMutex = Mutex()
     private val p2pMutex = Mutex()
@@ -861,8 +862,13 @@ class HuaweiBleManager(
                 appPlatformText = platform,
                 installedApps = mergedApps
             )
-            // Notify watch on connect/reconnect when Auto-Reconnect is enabled
-            if (hubStore.state.value.autoReconnectEnabled) {
+            // Notify watch on connect/reconnect when Auto-Reconnect and Connected Notification are enabled (quiet hours 21:00-07:00)
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val isQuietHours = hour >= 21 || hour < 7
+            if (hubStore.state.value.autoReconnectEnabled &&
+                hubStore.state.value.connectedNotificationEnabled &&
+                !isQuietHours
+            ) {
                 val strings = resolveStrings(hubStore.state.value.appLanguage)
                 runCatching {
                     session.sendWatchNotification(
@@ -879,7 +885,7 @@ class HuaweiBleManager(
             runCatching { session.consultWeatherCapabilities() }
             runCatching { session.sendWearEngineHandshake() }
             val needFullHealth = hubStore.state.value.health.historyDays.isEmpty() ||
-                (System.currentTimeMillis() - lastFullHealthSyncMs >= 3L * 60L * 60_000L)
+                (System.currentTimeMillis() - lastFullHealthSyncMs >= 15L * 60_000L)
             refreshHealthFromWatchInternal(fullHistory = needFullHealth)
             refreshAndPushWeatherInternal()
             refreshInstalledWatchFacesInternal()
@@ -1391,10 +1397,10 @@ class HuaweiBleManager(
                     refreshAndPushWeatherInternal()
                 }
 
-                // Health: lightweight delta sync every 3 hours (full history only on manual sync / initial connect)
-                if (now - lastHealthSyncMs >= 3L * 60L * 60_000L) {
+                // Health: sync every 30 minutes (full history incl. TruSleep so sleep updates promptly)
+                if (now - lastHealthSyncMs >= 30L * 60_000L) {
                     lastHealthSyncMs = now
-                    refreshHealthFromWatchInternal(fullHistory = false)
+                    refreshHealthFromWatchInternal(fullHistory = true)
                 }
             }
         }
@@ -1605,6 +1611,18 @@ class HuaweiBleManager(
     fun refreshHealthFromWatch() {
         if (!session.isPaired) return
         scope.launch {
+            lastHealthRefreshStartedMs = System.currentTimeMillis()
+            refreshHealthFromWatchInternal(fullHistory = true)
+        }
+    }
+
+    fun refreshHealthIfStale(maxAgeMs: Long = 2L * 60_000L) {
+        if (!session.isPaired) return
+        val now = System.currentTimeMillis()
+        if (now - lastFullHealthSyncMs < maxAgeMs) return
+        if (now - lastHealthRefreshStartedMs < 30_000L) return
+        lastHealthRefreshStartedMs = now
+        scope.launch {
             refreshHealthFromWatchInternal(fullHistory = true)
         }
     }
@@ -1715,22 +1733,32 @@ class HuaweiBleManager(
         if (fullHistory && mergedWorkouts.isNotEmpty()) {
             hubStore.updateWorkouts(mergedWorkouts)
         }
-        val mergedRecords = if (fullHistory) {
-            records
-        } else {
-            (records + state.health.historyDays.filter { old -> records.none { it.dateIso == old.dateIso } })
-                .sortedByDescending { it.dateIso }
-                .take(14)
+        val todayIso = dayFmt.format(Date())
+        val mergedRecords = (records + state.health.historyDays.filter { old -> records.none { it.dateIso == old.dateIso } })
+            .sortedByDescending { it.dateIso }
+            .take(14)
+
+        // Never overwrite cached health data with partial/stale data if the watch disconnected mid-sync
+        if (!session.isPaired && health == null && records.isEmpty()) {
+            return
         }
 
-        val latestStateSession = stateSessions.firstOrNull()
-        val latestDayWithSleep = records.firstOrNull { it.totalSleepMinutes > 0 }
+        // Only consider sessions/records from the most recent date — never mix a 2-day-old session into today
+        val latestDayWithSleep = mergedRecords.firstOrNull { it.totalSleepMinutes > 0 }
+        val latestStateSession = stateSessions
+            .firstOrNull { s -> latestDayWithSleep == null || s.wakeDateIso >= latestDayWithSleep.dateIso }
         if (health != null || records.isNotEmpty() || stressReadings.isNotEmpty() || latestStateSession != null) {
-            val todayTotalSleep = maxOf(
-                health?.sleepMinutes ?: 0,
-                latestDayWithSleep?.totalSleepMinutes ?: 0,
-                latestStateSession?.totalSleepMinutes ?: 0
-            )
+            val isLatestSleepTodayOrNewer = latestDayWithSleep != null && latestDayWithSleep.dateIso >= todayIso
+            val todayTotalSleep = when {
+                (health?.sleepMinutes ?: 0) > 0 -> maxOf(
+                    health!!.sleepMinutes,
+                    if (isLatestSleepTodayOrNewer) latestDayWithSleep!!.totalSleepMinutes else 0,
+                    if (latestStateSession != null && latestStateSession.wakeDateIso >= todayIso) latestStateSession.totalSleepMinutes else 0
+                )
+                latestDayWithSleep != null -> latestDayWithSleep.totalSleepMinutes
+                latestStateSession != null -> latestStateSession.totalSleepMinutes
+                else -> 0
+            }
             val todayDeepSleep = when {
                 (health?.deepSleepMinutes ?: 0) > 0 -> health!!.deepSleepMinutes
                 (latestDayWithSleep?.deepSleepMinutes ?: 0) > 0 -> latestDayWithSleep!!.deepSleepMinutes

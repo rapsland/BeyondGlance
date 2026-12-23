@@ -259,6 +259,7 @@ data class HubState(
     val watchPushIntervalSeconds: Int = 0,
     val appLanguage: String = "auto",
     val autoReconnectEnabled: Boolean = true,
+    val connectedNotificationEnabled: Boolean = true,
     val libreAppEnabled: Boolean = true,
     val marstekAppEnabled: Boolean = true,
     val libreSyncIntervalMinutes: Int = 20,

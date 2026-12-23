@@ -4,6 +4,8 @@ import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +42,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -161,7 +168,9 @@ internal fun BarChart(
     barColor: (Int) -> Color,
     yTicks: List<Int>,
     modifier: Modifier = Modifier,
-    yTickFormatter: (Int) -> String = { it.toString() }
+    yTickFormatter: (Int) -> String = { it.toString() },
+    selectedIndex: Int? = null,
+    onBarClick: ((Int) -> Unit)? = null
 ) {
     if (values.isEmpty() || maxValue <= 0) return
 
@@ -176,6 +185,21 @@ internal fun BarChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(150.dp)
+                .then(
+                    if (onBarClick != null) {
+                        Modifier.pointerInput(values.size, leftPadPx) {
+                            detectTapGestures { offset ->
+                                val plotWidth = (size.width - leftPadPx).coerceAtLeast(1f)
+                                val relX = (offset.x - leftPadPx).coerceIn(0f, plotWidth - 1f)
+                                val idx = ((relX / plotWidth) * values.size).toInt()
+                                    .coerceIn(0, values.size - 1)
+                                onBarClick(idx)
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             val plotLeft = leftPadPx
             val plotRight = size.width
@@ -226,13 +250,22 @@ internal fun BarChart(
                 val barH = if (clamped == 0) 0f else (clamped.toFloat() / maxValue.toFloat() * plotHeight).coerceAtLeast(3.dp.toPx())
                 val x = plotLeft + idx * slotW + (slotW - barW) / 2f
                 val y = plotBottom - barH
+                val isSelected = selectedIndex == null || selectedIndex == idx
                 if (barH > 0f) {
+                    val baseColor = barColor(v)
                     drawRoundRect(
-                        color = barColor(v),
+                        color = if (isSelected) baseColor else baseColor.copy(alpha = 0.35f),
                         topLeft = Offset(x, y),
                         size = Size(barW, barH),
                         cornerRadius = CornerRadius(corner, corner)
                     )
+                    if (selectedIndex != null && selectedIndex == idx) {
+                        drawCircle(
+                            color = Color(0xFFF9FAFB),
+                            radius = 3.dp.toPx(),
+                            center = Offset(x + barW / 2f, (y - 6.dp.toPx()).coerceAtLeast(3.dp.toPx()))
+                        )
+                    }
                 }
             }
         }
@@ -244,17 +277,34 @@ internal fun BarChart(
                     .padding(start = 42.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                labels.forEach { label ->
+                labels.forEachIndexed { idx, label ->
+                    val isSelected = selectedIndex == null || selectedIndex == idx
                     Text(
                         text = label,
                         fontSize = 10.sp,
-                        color = Color(0xFF9CA3AF),
-                        maxLines = 1
+                        fontWeight = if (selectedIndex != null && selectedIndex == idx) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSelected) Color(0xFFF9FAFB) else Color(0xFF6B7280),
+                        maxLines = 1,
+                        modifier = if (onBarClick != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { onBarClick(idx) }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }
         }
     }
+}
+
+internal fun formatDurationHhMm(minutes: Int): String {
+    if (minutes <= 0) return "00:00"
+    val h = minutes / 60
+    val m = minutes % 60
+    return String.format(Locale.GERMANY, "%02d:%02d", h, m)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -307,12 +357,12 @@ internal fun SleepStagesBar(deep: Int, light: Int, rem: Int = 0, awake: Int) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            StageLegendDot("Tief ${deep}m", Color(0xFF6366F1))
-            StageLegendDot("Leicht ${light}m", Color(0xFF38BDF8))
+            StageLegendDot("Tief ${formatDurationHhMm(deep)}", Color(0xFF6366F1))
+            StageLegendDot("Leicht ${formatDurationHhMm(light)}", Color(0xFF38BDF8))
             if (rem > 0) {
-                StageLegendDot("REM ${rem}m", Color(0xFFA855F7))
+                StageLegendDot("REM ${formatDurationHhMm(rem)}", Color(0xFFA855F7))
             }
-            StageLegendDot("Wach ${awake}m", Color(0xFFFBBF24))
+            StageLegendDot("Wach ${formatDurationHhMm(awake)}", Color(0xFFFBBF24))
         }
     }
 }
@@ -342,19 +392,104 @@ internal fun SleepHypnogramChart(
     modifier: Modifier = Modifier
 ) {
     if (segments.isEmpty()) return
-    val minStart = segments.minOf { it.startTimeSec }
-    val maxEnd = segments.maxOf { it.endTimeSec }.coerceAtLeast(minStart + 60L)
+    val minStart = remember(segments) { segments.minOf { it.startTimeSec } }
+    val maxEnd = remember(segments) { segments.maxOf { it.endTimeSec }.coerceAtLeast(minStart + 60L) }
     val totalSpan = (maxEnd - minStart).toFloat().coerceAtLeast(1f)
     val density = LocalDensity.current
     val leftPadPx = with(density) { 46.dp.toPx() }
     val labelSizePx = with(density) { 10.sp.toPx() }
-    val timeFmt = SimpleDateFormat("HH:mm", Locale.GERMANY)
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    var selectedTimeSec by remember(segments) { mutableStateOf<Long?>(null) }
+    val selectedSegment = remember(selectedTimeSec, segments) {
+        val t = selectedTimeSec ?: return@remember null
+        segments.firstOrNull { t in it.startTimeSec..it.endTimeSec }
+            ?: segments.minByOrNull { seg ->
+                kotlin.math.min(
+                    kotlin.math.abs(seg.startTimeSec - t),
+                    kotlin.math.abs(seg.endTimeSec - t)
+                )
+            }
+    }
+
+    fun stageColor(stage: Int): Color = when (stage) {
+        1 -> Color(0xFFFBBF24)
+        2 -> Color(0xFFA855F7)
+        3 -> Color(0xFF38BDF8)
+        else -> Color(0xFF6366F1)
+    }
+
+    fun stageName(stage: Int): String = when (stage) {
+        1 -> "Wach"
+        2 -> "REM"
+        3 -> "Leichtschlaf"
+        else -> "Tiefschlaf"
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (selectedSegment != null && selectedTimeSec != null) {
+            val sColor = stageColor(selectedSegment.stage)
+            val durMin = ((selectedSegment.endTimeSec - selectedSegment.startTimeSec) / 60L).toInt().coerceAtLeast(1)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1F2937))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(sColor)
+                    )
+                    Text(
+                        "${stageName(selectedSegment.stage)} · ${timeFmt.format(Date(selectedSegment.startTimeSec * 1000L))} – ${timeFmt.format(Date(selectedSegment.endTimeSec * 1000L))}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFF9FAFB)
+                    )
+                }
+                Text(
+                    "${formatDurationHhMm(durMin)} (${timeFmt.format(Date(selectedTimeSec!! * 1000L))})",
+                    fontSize = 11.sp,
+                    color = sColor,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else {
+            Text(
+                "Tippe oder ziehe über das Diagramm, um Uhrzeit & Phase zu sehen",
+                fontSize = 11.sp,
+                color = Color(0xFF9CA3AF)
+            )
+        }
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(136.dp)
+                .pointerInput(segments, minStart, maxEnd, leftPadPx) {
+                    detectTapGestures { offset ->
+                        val plotWidth = (size.width - leftPadPx).coerceAtLeast(1f)
+                        val fraction = ((offset.x - leftPadPx) / plotWidth).coerceIn(0f, 1f)
+                        selectedTimeSec = minStart + (fraction * totalSpan).toLong()
+                    }
+                }
+                .pointerInput(segments, minStart, maxEnd, leftPadPx) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val plotWidth = (size.width - leftPadPx).coerceAtLeast(1f)
+                        val fraction = ((change.position.x - leftPadPx) / plotWidth).coerceIn(0f, 1f)
+                        selectedTimeSec = minStart + (fraction * totalSpan).toLong()
+                    }
+                }
         ) {
             val plotLeft = leftPadPx
             val plotWidth = (size.width - plotLeft).coerceAtLeast(1f)
@@ -385,20 +520,35 @@ internal fun SleepHypnogramChart(
                 val x0 = plotLeft + ((seg.startTimeSec - minStart).toFloat() / totalSpan) * plotWidth
                 val x1 = plotLeft + ((seg.endTimeSec - minStart).toFloat() / totalSpan) * plotWidth
                 val rowIdx = (seg.stage - 1).coerceIn(0, 3) // 1=Wach(0), 2=REM(1), 3=Leicht(2), 4=Tief(3)
-                val color = when (seg.stage) {
-                    1 -> Color(0xFFFBBF24)
-                    2 -> Color(0xFFA855F7)
-                    3 -> Color(0xFF38BDF8)
-                    else -> Color(0xFF6366F1)
-                }
+                val color = stageColor(seg.stage)
+                val isActive = selectedSegment == null || seg == selectedSegment
                 val yTop = rowIdx * rowH + 4.dp.toPx()
                 val h = (rowH - 8.dp.toPx()).coerceAtLeast(6.dp.toPx())
                 drawRoundRect(
-                    color = color,
+                    color = if (isActive) color else color.copy(alpha = 0.45f),
                     topLeft = Offset(x0, yTop),
                     size = Size((x1 - x0).coerceAtLeast(2.dp.toPx()), h),
                     cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
                 )
+            }
+
+            selectedTimeSec?.let { tSec ->
+                val cursorX = plotLeft + ((tSec - minStart).toFloat() / totalSpan).coerceIn(0f, 1f) * plotWidth
+                drawLine(
+                    color = Color(0xFFF9FAFB).copy(alpha = 0.85f),
+                    start = Offset(cursorX, 0f),
+                    end = Offset(cursorX, size.height),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+                selectedSegment?.let { seg ->
+                    val rowIdx = (seg.stage - 1).coerceIn(0, 3)
+                    val dotY = rowIdx * rowH + rowH / 2f
+                    drawCircle(
+                        color = Color(0xFFF9FAFB),
+                        radius = 4.dp.toPx(),
+                        center = Offset(cursorX, dotY)
+                    )
+                }
             }
         }
         Row(

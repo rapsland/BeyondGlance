@@ -1,11 +1,15 @@
 package de.rapsland.huaweiwatch.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -22,7 +26,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -198,12 +207,36 @@ internal fun HealthHomeTab(
 }
 
 @Composable
-internal fun SleepDetailScreen(hub: HubState) {
+internal fun SleepDetailScreen(
+    hub: HubState,
+    ble: BleUiState,
+    bleManager: HuaweiBleManager
+) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+    val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy", Locale.GERMANY) }
     val latestWithWindow = hub.health.historyDays.firstOrNull { it.sleepStartSec > 0L && it.sleepEndSec > it.sleepStartSec }
     val orderedDays = remember(hub.health.historyDays) { hub.health.historyDays.take(7).reversed() }
+    var selectedDayIndex by remember(orderedDays) { mutableStateOf((orderedDays.size - 1).coerceAtLeast(0)) }
 
-    val strings = LocalStrings.current
+    // Automatically refresh sleep/health data when opening the Sleep screen if stale (> 2 min)
+    androidx.compose.runtime.LaunchedEffect(ble.isPaired) {
+        if (ble.isPaired) {
+            bleManager.refreshHealthIfStale(maxAgeMs = 2L * 60_000L)
+        }
+    }
+
+    val todayDateLabel = remember(latestWithWindow) {
+        when {
+            latestWithWindow != null && latestWithWindow.sleepEndSec > 0L ->
+                dateFmt.format(Date(latestWithWindow.sleepEndSec * 1000L))
+            latestWithWindow != null && latestWithWindow.dateIso.length >= 10 -> {
+                val p = latestWithWindow.dateIso.split("-")
+                if (p.size == 3) "${p[2]}.${p[1]}.${p[0]}" else latestWithWindow.dateIso
+            }
+            else -> dateFmt.format(Date())
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -212,10 +245,21 @@ internal fun SleepDetailScreen(hub: HubState) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            val strings = LocalStrings.current
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Heutiger Schlaf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
-                Text(hub.health.formattedSleep(), fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF9FAFB))
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Heutiger Schlaf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    Text(todayDateLabel, fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                }
+                Text(
+                    if (hub.health.sleepMinutes > 0) formatDurationHhMm(hub.health.sleepMinutes) else "--:--",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF9FAFB)
+                )
                 if (hub.health.sleepScore > 0 || hub.health.breathingScore > 0 || hub.health.sleepEfficiencyPct > 0) {
                     val parts = buildList {
                         if (hub.health.sleepScore > 0) add("Schlaf-Score: ${hub.health.sleepScore}/100")
@@ -240,35 +284,32 @@ internal fun SleepDetailScreen(hub: HubState) {
 
         if (hub.health.sleepSegments.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                val strings = LocalStrings.current
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Schlafanalyse (Phasenverlauf)", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     SleepHypnogramChart(hub.health.sleepSegments)
                 }
             }
         }
 
-        val totalPhaseMin = (hub.health.deepSleepMinutes + hub.health.shallowSleepMinutes + hub.health.awakeSleepMinutes).coerceAtLeast(1)
         if (hub.health.sleepMinutes > 0) {
-            val remPct = (hub.health.remSleepMinutes * 100) / totalPhaseMin
-            val deepPct = (hub.health.deepSleepMinutes * 100) / totalPhaseMin
-            val lightPct = ((hub.health.shallowSleepMinutes - hub.health.remSleepMinutes).coerceAtLeast(0) * 100) / totalPhaseMin
-            val awakePct = (hub.health.awakeSleepMinutes * 100) / totalPhaseMin
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                val strings = LocalStrings.current
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Phasen-Analyse & Zielbereiche", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
-                    Text("Tiefschlaf: $deepPct% (${hub.health.deepSleepMinutes}m · Ziel 15–25%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
-                    Text("Leichtschlaf: $lightPct% · REM: $remPct% (${hub.health.remSleepMinutes}m · Ziel 20–25%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
-                    Text("Wachphasen: $awakePct% (${hub.health.awakeSleepMinutes}m · Ziel <10%)", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                    SleepPhaseAnalysisList(
+                        deep = hub.health.deepSleepMinutes,
+                        light = hub.health.shallowSleepMinutes,
+                        rem = hub.health.remSleepMinutes,
+                        awake = hub.health.awakeSleepMinutes
+                    )
                 }
             }
         }
 
         if (orderedDays.isNotEmpty()) {
+            val safeIdx = selectedDayIndex.coerceIn(0, orderedDays.lastIndex)
+            val selectedDay = orderedDays[safeIdx]
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-                val strings = LocalStrings.current
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("7-Tage-Schlafverlauf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     val maxMin = maxOf(600, orderedDays.maxOfOrNull { it.totalSleepMinutes } ?: 600)
                     BarChart(
@@ -277,16 +318,53 @@ internal fun SleepDetailScreen(hub: HubState) {
                         maxValue = maxMin,
                         barColor = { Color(0xFF818CF8) },
                         yTicks = listOf(240, 480, 600),
-                        yTickFormatter = { "${it / 60}h" }
+                        yTickFormatter = { "${it / 60}h" },
+                        selectedIndex = safeIdx,
+                        onBarClick = { selectedDayIndex = it }
                     )
-                    hub.health.historyDays.take(7).forEach { day ->
-                        val rem = if (day.remSleepMinutes > 0) " · REM ${day.remSleepMinutes}m" else ""
-                        val score = if (day.sleepScore > 0) " · Score ${day.sleepScore}" else ""
-                        Text(
-                            "${day.dateIso}: ${day.formattedSleep()} (Tief ${day.deepSleepMinutes}m · Leicht ${day.lightSleepMinutes}m$rem · Wach ${day.awakeMinutes}m$score)",
-                            fontSize = 12.sp,
-                            color = Color(0xFFD1D5DB)
-                        )
+
+                    val dayParts = selectedDay.dateIso.split("-")
+                    val displayDayDate = if (dayParts.size == 3) "${dayParts[2]}.${dayParts[1]}.${dayParts[0]}" else selectedDay.dateIso
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0B1220), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(displayDayDate, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF9FAFB))
+                            Text(
+                                if (selectedDay.totalSleepMinutes > 0) formatDurationHhMm(selectedDay.totalSleepMinutes) else "--:--",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF818CF8)
+                            )
+                        }
+                        val meta = buildList {
+                            if (selectedDay.sleepStartSec > 0L && selectedDay.sleepEndSec > selectedDay.sleepStartSec) {
+                                add("${timeFmt.format(Date(selectedDay.sleepStartSec * 1000L))} – ${timeFmt.format(Date(selectedDay.sleepEndSec * 1000L))}")
+                            }
+                            if (selectedDay.sleepScore > 0) add("Score ${selectedDay.sleepScore}/100")
+                            if (selectedDay.sleepEfficiencyPct > 0) add("Eff. ${selectedDay.sleepEfficiencyPct}%")
+                        }
+                        if (meta.isNotEmpty()) {
+                            Text(meta.joinToString(" · "), fontSize = 12.sp, color = Color(0xFFA7F3D0))
+                        }
+                        if (selectedDay.totalSleepMinutes > 0) {
+                            SleepPhaseAnalysisList(
+                                deep = selectedDay.deepSleepMinutes,
+                                light = selectedDay.lightSleepMinutes,
+                                rem = selectedDay.remSleepMinutes,
+                                awake = selectedDay.awakeMinutes
+                            )
+                        } else {
+                            Text("Keine Schlafdaten für diesen Tag", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                        }
                     }
                 }
             }
@@ -302,6 +380,78 @@ internal fun SleepDetailScreen(hub: HubState) {
             fontSize = 12.sp,
             color = Color(0xFF9CA3AF)
         )
+    }
+}
+
+@Composable
+private fun SleepPhaseAnalysisList(
+    deep: Int,
+    light: Int,
+    rem: Int,
+    awake: Int
+) {
+    val total = (deep + light + rem + awake).coerceAtLeast(1)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SleepPhaseBarRow("Tiefschlaf", "Ziel 15–25%", deep, (deep * 100) / total, Color(0xFF6366F1))
+        SleepPhaseBarRow("Leichtschlaf", null, light, (light * 100) / total, Color(0xFF38BDF8))
+        if (rem > 0) {
+            SleepPhaseBarRow("REM", "Ziel 20–25%", rem, (rem * 100) / total, Color(0xFFA855F7))
+        }
+        SleepPhaseBarRow("Wachphasen", "Ziel <10%", awake, (awake * 100) / total, Color(0xFFFBBF24))
+    }
+}
+
+@Composable
+private fun SleepPhaseBarRow(
+    label: String,
+    target: String?,
+    minutes: Int,
+    percent: Int,
+    color: Color
+) {
+    val clampedPct = percent.coerceIn(0, 100)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(color, androidx.compose.foundation.shape.CircleShape)
+                )
+                Text(label, fontSize = 13.sp, color = Color(0xFFF9FAFB), fontWeight = FontWeight.Medium)
+                if (!target.isNullOrBlank()) {
+                    Text("($target)", fontSize = 11.sp, color = Color(0xFF9CA3AF))
+                }
+            }
+            Text(
+                "$clampedPct% · ${formatDurationHhMm(minutes)}",
+                fontSize = 12.sp,
+                color = color,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .background(Color(0xFF1F2937), androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+        ) {
+            if (clampedPct > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clampedPct / 100f)
+                        .height(8.dp)
+                        .background(color, androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                )
+            }
+        }
     }
 }
 
