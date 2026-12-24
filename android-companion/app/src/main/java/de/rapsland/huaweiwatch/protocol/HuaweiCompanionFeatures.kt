@@ -393,6 +393,7 @@ object WatchHealth {
     const val STATUS_CLIMB = 4
     const val STATUS_DEEP_SLEEP = 6
     const val STATUS_LIGHT_SLEEP = 7
+    const val STATUS_NAP = 8
     const val STATUS_AWAKE_OR_STAND = 9
 
     data class SamplePoint(
@@ -427,6 +428,8 @@ object WatchHealth {
         val deepSleepMinutes: Int = 0,
         val lightSleepMinutes: Int = 0,
         val awakeMinutes: Int = 0,
+        val napMinutes: Int = 0,
+        val naps: List<Pair<Long, Long>> = emptyList(),
         val totalSleepMinutes: Int = 0,
         val sleepEfficiencyPct: Int = 0,
         val sleepStartSec: Long = 0L,
@@ -698,17 +701,79 @@ object WatchHealth {
             }
         }
 
-        // Pass 1: attribute sleep segments so sleepStartSec / sleepEndSec windows are known
+        // Pass 1: group sleep segments per day into contiguous clusters (gap <= 45 min)
+        // Longest cluster = main night sleep; additional clusters or STATUS_NAP (>= 10 min) = naps
+        val sleepSegsByDay = mutableMapOf<Long, MutableList<StatusSegment>>()
         for (seg in statuses) {
             if (seg.startTimeSec <= 0L || seg.durationSec <= 0) continue
-            if (seg.type == STATUS_DEEP_SLEEP || seg.type == STATUS_LIGHT_SLEEP) {
-                val b = bucketFor(seg.endTimeSec)
-                when (seg.type) {
-                    STATUS_DEEP_SLEEP -> b.deepSleepSec += seg.durationSec
-                    STATUS_LIGHT_SLEEP -> b.lightSleepSec += seg.durationSec
+            if (seg.type == STATUS_DEEP_SLEEP || seg.type == STATUS_LIGHT_SLEEP || seg.type == STATUS_NAP) {
+                val dayIdx = Math.floorDiv(seg.endTimeSec + zoneOffsetSeconds, 86_400L)
+                sleepSegsByDay.getOrPut(dayIdx) { mutableListOf() }.add(seg)
+            }
+        }
+        val napsByDay = mutableMapOf<Long, MutableList<Pair<Long, Long>>>()
+        val napSecByDay = mutableMapOf<Long, Int>()
+        for ((dayIdx, segs) in sleepSegsByDay) {
+            val b = buckets.getOrPut(dayIdx) { DayBucket(dayIdx * 86_400L - zoneOffsetSeconds) }
+            val sorted = segs.sortedBy { it.startTimeSec }
+            val explicitNaps = sorted.filter { it.type == STATUS_NAP }
+            val regularSleep = sorted.filter { it.type != STATUS_NAP }
+
+            // Cluster regular sleep segments by 45-minute gap
+            val clusters = mutableListOf<MutableList<StatusSegment>>()
+            for (seg in regularSleep) {
+                val last = clusters.lastOrNull()
+                if (last == null || seg.startTimeSec - last.last().endTimeSec > 45L * 60L) {
+                    clusters.add(mutableListOf(seg))
+                } else {
+                    last.add(seg)
                 }
-                if (seg.startTimeSec < b.sleepStartSec) b.sleepStartSec = seg.startTimeSec
-                if (seg.endTimeSec > b.sleepEndSec) b.sleepEndSec = seg.endTimeSec
+            }
+
+            val mainCluster = clusters.maxByOrNull { c -> c.sumOf { it.durationSec } }
+            val dayNaps = mutableListOf<Pair<Long, Long>>()
+            var dayNapSec = 0
+
+            if (mainCluster != null) {
+                for (seg in mainCluster) {
+                    when (seg.type) {
+                        STATUS_DEEP_SLEEP -> b.deepSleepSec += seg.durationSec
+                        STATUS_LIGHT_SLEEP -> b.lightSleepSec += seg.durationSec
+                    }
+                    if (seg.startTimeSec < b.sleepStartSec) b.sleepStartSec = seg.startTimeSec
+                    if (seg.endTimeSec > b.sleepEndSec) b.sleepEndSec = seg.endTimeSec
+                }
+                for (cluster in clusters) {
+                    if (cluster === mainCluster) continue
+                    val durSec = cluster.sumOf { it.durationSec }
+                    if (durSec >= 10 * 60) {
+                        dayNapSec += durSec
+                        dayNaps.add(cluster.first().startTimeSec to cluster.last().endTimeSec)
+                    }
+                }
+            }
+
+            // Cluster explicit STATUS_NAP segments (type 8)
+            val napClusters = mutableListOf<MutableList<StatusSegment>>()
+            for (seg in explicitNaps) {
+                val last = napClusters.lastOrNull()
+                if (last == null || seg.startTimeSec - last.last().endTimeSec > 20L * 60L) {
+                    napClusters.add(mutableListOf(seg))
+                } else {
+                    last.add(seg)
+                }
+            }
+            for (nc in napClusters) {
+                val durSec = nc.sumOf { it.durationSec }
+                if (durSec >= 5 * 60) {
+                    dayNapSec += durSec
+                    dayNaps.add(nc.first().startTimeSec to nc.last().endTimeSec)
+                }
+            }
+
+            if (dayNaps.isNotEmpty()) {
+                napsByDay[dayIdx] = dayNaps.sortedBy { it.first }.toMutableList()
+                napSecByDay[dayIdx] = dayNapSec
             }
         }
         // Pass 2: attribute awake segments falling inside a sleep window
@@ -733,10 +798,11 @@ object WatchHealth {
                 val deepMin = b.deepSleepSec / 60
                 val lightMin = b.lightSleepSec / 60
                 val awakeMin = b.awakeSec / 60
-                val totalSleepMin = deepMin + lightMin
-                val inBedMin = totalSleepMin + awakeMin
-                val efficiency = if (inBedMin > 0 && totalSleepMin > 0) {
-                    ((totalSleepMin * 100.0) / inBedMin).toInt().coerceIn(0, 100)
+                val napMin = (napSecByDay[dayIndex] ?: 0) / 60
+                val totalSleepMin = deepMin + lightMin + napMin
+                val inBedMin = (deepMin + lightMin) + awakeMin
+                val efficiency = if (inBedMin > 0 && (deepMin + lightMin) > 0) {
+                    (((deepMin + lightMin) * 100.0) / inBedMin).toInt().coerceIn(0, 100)
                 } else {
                     0
                 }
@@ -759,6 +825,8 @@ object WatchHealth {
                     deepSleepMinutes = deepMin,
                     lightSleepMinutes = lightMin,
                     awakeMinutes = awakeMin,
+                    napMinutes = napMin,
+                    naps = napsByDay[dayIndex].orEmpty(),
                     totalSleepMinutes = totalSleepMin,
                     sleepEfficiencyPct = efficiency,
                     sleepStartSec = if (b.sleepStartSec == Long.MAX_VALUE) 0L else b.sleepStartSec,

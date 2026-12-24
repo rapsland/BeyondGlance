@@ -168,6 +168,7 @@ enum class Screen(val title: String) {
     WATCH_APP("BeyondGlance Watch-App"),
     ALARMS("Wecker"),
     DND_GESTURES("Nicht stören & Gesten"),
+    POWER_SAVER("Energiesparmodus"),
     FIND_DEVICE("Gerät suchen"),
     MUSIC("Musik & Mediensteuerung"),
     CONTACTS("Favoriten-Kontakte"),
@@ -323,7 +324,7 @@ private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
                 when (activeScreen) {
                     Screen.SLEEP -> SleepDetailScreen(hubState, bleState, app.bleManager)
                     Screen.ACTIVITY -> ActivityDetailScreen(hubState, bleState, app.bleManager)
-                    Screen.HEART -> HeartRateDetailScreen(hubState)
+                    Screen.HEART -> HeartRateDetailScreen(hubState, bleState, app.bleManager)
                     Screen.SPO2_TEMP -> Spo2TempDetailScreen(hubState, bleState, app.bleManager)
                     Screen.STRESS -> StressDetailScreen(hubState, bleState, app.bleManager)
                     Screen.WORKOUT_DETAIL -> {
@@ -338,6 +339,7 @@ private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
                     Screen.WATCH_APP -> WatchAppSettingsScreen(hubState, bleState, app.hubStore, app.bleManager, app)
                     Screen.ALARMS -> AlarmsScreen(hubState, bleState, app.bleManager)
                     Screen.DND_GESTURES -> DndAndGesturesScreen(hubState, bleState, app.hubStore, app.bleManager)
+                    Screen.POWER_SAVER -> PowerSaverScreen(hubState, bleState, app.bleManager)
                     Screen.FIND_DEVICE -> FindDeviceScreen(hubState, bleState, app.bleManager)
                     Screen.MUSIC -> MusicScreen(bleState, app.bleManager)
                     Screen.CONTACTS -> ContactsScreen(hubState, bleState, app.bleManager)

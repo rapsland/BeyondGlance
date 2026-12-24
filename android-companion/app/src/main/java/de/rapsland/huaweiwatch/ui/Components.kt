@@ -39,7 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.rapsland.huaweiwatch.data.HeartRatePointSnapshot
 import de.rapsland.huaweiwatch.data.SleepSegmentSnapshot
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -562,4 +568,198 @@ internal fun SleepHypnogramChart(
             Text(timeFmt.format(Date(maxEnd * 1000L)), fontSize = 10.sp, color = Color(0xFF9CA3AF))
         }
     }
+}
+
+@Composable
+internal fun HeartRateTimelineChart(
+    points: List<HeartRatePointSnapshot>,
+    modifier: Modifier = Modifier
+) {
+    if (points.isEmpty()) return
+    val sorted = remember(points) { points.sortedBy { it.timestampSec } }
+    val minTs = remember(sorted) { sorted.first().timestampSec }
+    val maxTs = remember(sorted) { sorted.last().timestampSec.coerceAtLeast(minTs + 60L) }
+    val timeSpan = (maxTs - minTs).toFloat().coerceAtLeast(1f)
+    val minBpm = remember(sorted) { ((sorted.minOf { it.bpm } - 10) / 10 * 10).coerceIn(30, 60) }
+    val maxBpm = remember(sorted) { ((sorted.maxOf { it.bpm } + 15) / 10 * 10).coerceIn(110, 220) }
+    val bpmSpan = (maxBpm - minBpm).toFloat().coerceAtLeast(1f)
+
+    val density = LocalDensity.current
+    val leftPadPx = with(density) { 36.dp.toPx() }
+    val topPadPx = with(density) { 8.dp.toPx() }
+    val bottomPadPx = with(density) { 8.dp.toPx() }
+    val labelSizePx = with(density) { 10.sp.toPx() }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
+
+    var selectedTs by remember(sorted) { mutableStateOf<Long?>(null) }
+    val selectedPoint = remember(selectedTs, sorted) {
+        val t = selectedTs ?: return@remember null
+        sorted.minByOrNull { kotlin.math.abs(it.timestampSec - t) }
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (selectedPoint != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1F2937))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Uhrzeit: ${timeFmt.format(Date(selectedPoint.timestampSec * 1000L))}",
+                    fontSize = 12.sp,
+                    color = Color(0xFFD1D5DB)
+                )
+                Text(
+                    "${selectedPoint.bpm} bpm",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF87171)
+                )
+            }
+        } else {
+            Text(
+                "Tippe oder ziehe über die Kurve für genaue Uhrzeit & Puls",
+                fontSize = 11.sp,
+                color = Color(0xFF9CA3AF)
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .pointerInput(sorted, minTs, maxTs, leftPadPx) {
+                    detectTapGestures { offset ->
+                        val plotW = (size.width - leftPadPx).coerceAtLeast(1f)
+                        val frac = ((offset.x - leftPadPx) / plotW).coerceIn(0f, 1f)
+                        selectedTs = minTs + (frac * timeSpan).toLong()
+                    }
+                }
+                .pointerInput(sorted, minTs, maxTs, leftPadPx) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val plotW = (size.width - leftPadPx).coerceAtLeast(1f)
+                        val frac = ((change.position.x - leftPadPx) / plotW).coerceIn(0f, 1f)
+                        selectedTs = minTs + (frac * timeSpan).toLong()
+                    }
+                }
+        ) {
+            val plotLeft = leftPadPx
+            val plotRight = size.width
+            val plotTop = topPadPx
+            val plotBottom = size.height - bottomPadPx
+            val plotW = (plotRight - plotLeft).coerceAtLeast(1f)
+            val plotH = (plotBottom - plotTop).coerceAtLeast(1f)
+
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#9CA3AF")
+                textSize = labelSizePx
+                textAlign = Paint.Align.RIGHT
+            }
+            val ticks = listOf(minBpm, (minBpm + maxBpm) / 2, maxBpm)
+            for (tick in ticks) {
+                val y = plotBottom - ((tick - minBpm) / bpmSpan) * plotH
+                drawLine(
+                    color = Color(0xFF1F2937),
+                    start = Offset(plotLeft, y),
+                    end = Offset(plotRight, y),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    "$tick",
+                    plotLeft - 6.dp.toPx(),
+                    y + labelSizePx * 0.35f,
+                    paint
+                )
+            }
+
+            if (sorted.size == 1) {
+                val p = sorted.first()
+                val x = plotLeft + plotW / 2f
+                val y = plotBottom - ((p.bpm - minBpm) / bpmSpan).coerceIn(0f, 1f) * plotH
+                drawCircle(color = Color(0xFFF87171), radius = 4.dp.toPx(), center = Offset(x, y))
+            } else {
+                val linePath = Path()
+                val fillPath = Path()
+                sorted.forEachIndexed { idx, pt ->
+                    val x = plotLeft + ((pt.timestampSec - minTs) / timeSpan) * plotW
+                    val y = plotBottom - ((pt.bpm - minBpm) / bpmSpan).coerceIn(0f, 1f) * plotH
+                    if (idx == 0) {
+                        linePath.moveTo(x, y)
+                        fillPath.moveTo(x, plotBottom)
+                        fillPath.lineTo(x, y)
+                    } else {
+                        linePath.lineTo(x, y)
+                        fillPath.lineTo(x, y)
+                    }
+                    if (idx == sorted.lastIndex) {
+                        fillPath.lineTo(x, plotBottom)
+                        fillPath.close()
+                    }
+                }
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color(0x55F87171), Color(0x05F87171)),
+                        startY = plotTop,
+                        endY = plotBottom
+                    )
+                )
+                drawPath(
+                    path = linePath,
+                    color = Color(0xFFF87171),
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            selectedPoint?.let { pt ->
+                val x = plotLeft + ((pt.timestampSec - minTs) / timeSpan).coerceIn(0f, 1f) * plotW
+                val y = plotBottom - ((pt.bpm - minBpm) / bpmSpan).coerceIn(0f, 1f) * plotH
+                drawLine(
+                    color = Color(0xFFF9FAFB).copy(alpha = 0.7f),
+                    start = Offset(x, plotTop),
+                    end = Offset(x, plotBottom),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawCircle(color = Color(0xFFF9FAFB), radius = 4.5.dp.toPx(), center = Offset(x, y))
+                drawCircle(color = Color(0xFFF87171), radius = 2.5.dp.toPx(), center = Offset(x, y))
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 36.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(timeFmt.format(Date(minTs * 1000L)), fontSize = 10.sp, color = Color(0xFF9CA3AF))
+            Text(timeFmt.format(Date(((minTs + maxTs) / 2L) * 1000L)), fontSize = 10.sp, color = Color(0xFF9CA3AF))
+            Text(timeFmt.format(Date(maxTs * 1000L)), fontSize = 10.sp, color = Color(0xFF9CA3AF))
+        }
+    }
+}
+
+internal fun formatLastFullCharge(lastFullChargeMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (lastFullChargeMs <= 0L) return "noch nicht erfasst (ab 100%)"
+    val dateFmt = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY)
+    val diffMin = ((nowMs - lastFullChargeMs) / 60_000L).coerceAtLeast(0L)
+    val ago = when {
+        diffMin < 2L -> "gerade eben"
+        diffMin < 60L -> "vor ${diffMin}m"
+        diffMin < 24L * 60L -> {
+            val h = diffMin / 60L
+            val m = diffMin % 60L
+            if (m > 0L) "vor ${h}h ${m}m" else "vor ${h}h"
+        }
+        else -> {
+            val d = diffMin / (24L * 60L)
+            val h = (diffMin % (24L * 60L)) / 60L
+            if (h > 0L) "vor ${d}T ${h}h" else "vor ${d}T"
+        }
+    }
+    return "${dateFmt.format(Date(lastFullChargeMs))} ($ago)"
 }

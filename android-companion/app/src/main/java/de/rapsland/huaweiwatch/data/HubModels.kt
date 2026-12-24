@@ -160,6 +160,8 @@ data class DailyHealthRecord(
     val lightSleepMinutes: Int = 0,
     val remSleepMinutes: Int = 0,
     val awakeMinutes: Int = 0,
+    val napMinutes: Int = 0,
+    val naps: List<SleepNapSnapshot> = emptyList(),
     val totalSleepMinutes: Int = 0,
     val sleepEfficiencyPct: Int = 0,
     val sleepScore: Int = 0,
@@ -173,6 +175,34 @@ data class DailyHealthRecord(
         return "${h}h ${m}m"
     }
 }
+
+@Serializable
+data class SleepNapSnapshot(
+    val startTimeSec: Long = 0L,
+    val endTimeSec: Long = 0L,
+    val durationMinutes: Int = 0
+)
+
+@Serializable
+data class HeartRatePointSnapshot(
+    val timestampSec: Long = 0L,
+    val bpm: Int = 0
+)
+
+@Serializable
+data class PowerSaverBackup(
+    val coreSleepEnabled: Boolean = true,
+    val continuousHrEnabled: Boolean = true,
+    val spo2AutoEnabled: Boolean = true,
+    val stressAutoEnabled: Boolean = true,
+    val raiseToWakeEnabled: Boolean = true,
+    val sedentaryReminderEnabled: Boolean = false,
+    val btLostRemindEnabled: Boolean = false,
+    val weatherEnabled: Boolean = true,
+    val notificationBridgeEnabled: Boolean = true,
+    val libreSyncIntervalMinutes: Int = 20,
+    val marstekSyncIntervalMinutes: Int = 30
+)
 
 @Serializable
 data class SleepSegmentSnapshot(
@@ -191,6 +221,8 @@ data class HealthSummarySnapshot(
     val deepSleepMinutes: Int = 0,
     val remSleepMinutes: Int = 0,
     val awakeSleepMinutes: Int = 0,
+    val napMinutes: Int = 0,
+    val naps: List<SleepNapSnapshot> = emptyList(),
     val sleepEfficiencyPct: Int = 0,
     val sleepScore: Int = 0,
     val breathingScore: Int = 0,
@@ -198,6 +230,7 @@ data class HealthSummarySnapshot(
     val heartRateBpm: Int = 0,
     val heartRateTimestampSec: Long = 0L,
     val restingHrBpm: Int = 0,
+    val heartRatePoints: List<HeartRatePointSnapshot> = emptyList(),
     val latestSpo2Pct: Int = 0,
     val minSpo2Pct: Int = 0,
     val skinTempC: Float = 0f,
@@ -265,7 +298,9 @@ data class HubState(
     val libreSyncIntervalMinutes: Int = 20,
     val marstekSyncIntervalMinutes: Int = 30,
     val lastWatchAddress: String = "",
-    val lastWatchName: String = ""
+    val lastWatchName: String = "",
+    val powerSaverLevel: Int = 0,
+    val lastFullChargeMs: Long = 0L
 ) {
     fun isAppNotificationEnabled(pkg: String): Boolean =
         NotificationDefaults.isEnabled(pkg, notificationAppOverrides)

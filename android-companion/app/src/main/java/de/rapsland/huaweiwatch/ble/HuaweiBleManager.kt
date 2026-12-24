@@ -23,8 +23,10 @@ import android.util.Log
 import de.rapsland.huaweiwatch.data.DailyHealthRecord
 import de.rapsland.huaweiwatch.data.FavoriteContact
 import de.rapsland.huaweiwatch.data.HealthSummarySnapshot
+import de.rapsland.huaweiwatch.data.HeartRatePointSnapshot
 import de.rapsland.huaweiwatch.data.HubStore
 import de.rapsland.huaweiwatch.data.SecurePrefs
+import de.rapsland.huaweiwatch.data.SleepNapSnapshot
 import de.rapsland.huaweiwatch.data.SleepSegmentSnapshot
 import de.rapsland.huaweiwatch.data.StressPointSnapshot
 import de.rapsland.huaweiwatch.data.WatchAlarmItem
@@ -845,6 +847,9 @@ class HuaweiBleManager(
         try {
             session.pair(watch.address, watch.address)
             val battery = runCatching { session.batteryLevel() }.getOrNull()
+            if (battery != null && battery >= 100) {
+                hubStore.recordFullCharge()
+            }
             val info = runCatching { session.productInfo() }.getOrDefault(emptyList())
             if (session.watchUdid == null) {
                 runCatching { session.probeUdidInProductInfo() }
@@ -1391,16 +1396,27 @@ class HuaweiBleManager(
                     }
                 }
 
-                // Weather: every 60 min
-                if (now - lastWeatherSyncMs >= 60L * 60_000L) {
+                // Weather: every 60 min (skipped in Power Saver >= 2)
+                if (st.powerSaverLevel < 2 && now - lastWeatherSyncMs >= 60L * 60_000L) {
                     lastWeatherSyncMs = now
                     refreshAndPushWeatherInternal()
                 }
 
-                // Health: sync every 30 minutes (full history incl. TruSleep so sleep updates promptly)
-                if (now - lastHealthSyncMs >= 30L * 60_000L) {
+                // Battery check every 30 min (tracks last 100% full charge)
+                val healthIntervalMs = when (st.powerSaverLevel) {
+                    2 -> 120L * 60_000L
+                    3 -> Long.MAX_VALUE
+                    else -> 30L * 60_000L
+                }
+                if (now - lastHealthSyncMs >= healthIntervalMs) {
                     lastHealthSyncMs = now
                     refreshHealthFromWatchInternal(fullHistory = true)
+                } else if (st.powerSaverLevel >= 2 && now - lastHealthSyncMs >= 30L * 60_000L) {
+                    val bat = runCatching { session.batteryLevel() }.getOrNull()
+                    if (bat != null) {
+                        _uiState.value = _uiState.value.copy(batteryLevel = bat)
+                        if (bat >= 100) hubStore.recordFullCharge()
+                    }
                 }
             }
         }
@@ -1630,6 +1646,10 @@ class HuaweiBleManager(
     private suspend fun refreshHealthFromWatchInternal(fullHistory: Boolean = true) {
         if (!session.isPaired) return
         val state = hubStore.state.value
+        runCatching { session.batteryLevel() }.getOrNull()?.let { bat ->
+            _uiState.value = _uiState.value.copy(batteryLevel = bat)
+            if (bat >= 100) hubStore.recordFullCharge()
+        }
         val health = session.fetchTodayHealth()
         val detailed = runCatching {
             session.fetchHistoricalHealthDetailed(days = if (fullHistory) 7 else 1)
@@ -1654,7 +1674,7 @@ class HuaweiBleManager(
             lastFullHealthSyncMs = System.currentTimeMillis()
         }
         val stateSessions = TruSleepAnalyzer.parseStateBinSessions(stateBin)
-        val stateByDate = stateSessions.associateBy { it.wakeDateIso }
+        val stateByDate = stateSessions.groupBy { it.wakeDateIso }
 
         val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val stressByDate = stressReadings.groupBy { r ->
@@ -1664,13 +1684,39 @@ class HuaweiBleManager(
         val records = history.map { d ->
             val dayStress = stressByDate[d.dateIso].orEmpty()
             val avgDayStress = if (dayStress.isNotEmpty()) dayStress.map { it.score }.average().toInt() else 0
-            val binSession = stateByDate[d.dateIso]
-            val effTotalSleep = maxOf(d.totalSleepMinutes, binSession?.totalSleepMinutes ?: 0)
+            val dayBinSessions = stateByDate[d.dateIso].orEmpty()
+            val binSession = dayBinSessions.maxByOrNull { it.totalSleepMinutes }
+            val binNaps = dayBinSessions
+                .filter { it !== binSession && it.totalSleepMinutes >= 10 }
+                .map { SleepNapSnapshot(it.startTimeSec, it.endTimeSec, it.totalSleepMinutes) }
+            val statusNaps = d.naps.map { (s, e) ->
+                SleepNapSnapshot(s, e, ((e - s) / 60L).toInt().coerceAtLeast(1))
+            }
+            val mergedDayNaps = (statusNaps + binNaps)
+                .sortedBy { it.startTimeSec }
+                .fold(mutableListOf<SleepNapSnapshot>()) { acc, nap ->
+                    val prev = acc.lastOrNull()
+                    if (prev != null && nap.startTimeSec <= prev.endTimeSec + 15L * 60L) {
+                        val mergedStart = minOf(prev.startTimeSec, nap.startTimeSec)
+                        val mergedEnd = maxOf(prev.endTimeSec, nap.endTimeSec)
+                        acc[acc.lastIndex] = SleepNapSnapshot(
+                            startTimeSec = mergedStart,
+                            endTimeSec = mergedEnd,
+                            durationMinutes = maxOf(prev.durationMinutes, nap.durationMinutes, ((mergedEnd - mergedStart) / 60L).toInt())
+                        )
+                    } else {
+                        acc.add(nap)
+                    }
+                    acc
+                }
+            val effNapMin = mergedDayNaps.sumOf { it.durationMinutes }
+            val baseNightSleep = maxOf((d.totalSleepMinutes - d.napMinutes).coerceAtLeast(0), binSession?.totalSleepMinutes ?: 0)
+            val effTotalSleep = baseNightSleep + effNapMin
             val effDeep = if (d.deepSleepMinutes > 0) d.deepSleepMinutes else (binSession?.deepMinutes ?: 0)
             val effLight = if (d.deepSleepMinutes > 0 && d.lightSleepMinutes > 0) {
                 d.lightSleepMinutes
-            } else if (binSession != null && binSession.totalSleepMinutes >= d.totalSleepMinutes) {
-                (effTotalSleep - effDeep - binSession.remMinutes).coerceAtLeast(0)
+            } else if (binSession != null && binSession.totalSleepMinutes >= baseNightSleep) {
+                (baseNightSleep - effDeep - binSession.remMinutes).coerceAtLeast(0)
             } else {
                 d.lightSleepMinutes
             }
@@ -1682,8 +1728,8 @@ class HuaweiBleManager(
                 minSpo2Pct = d.minSpo2Pct
             )
             val effRem = binSession?.remMinutes ?: sleepInfo.remMinutes
-            val inBed = effTotalSleep + effAwake
-            val effPct = if (d.sleepEfficiencyPct > 0) d.sleepEfficiencyPct else if (inBed > 0) ((effTotalSleep * 100.0) / inBed).toInt().coerceIn(0, 100) else 0
+            val inBed = baseNightSleep + effAwake
+            val effPct = if (d.sleepEfficiencyPct > 0) d.sleepEfficiencyPct else if (inBed > 0) ((baseNightSleep * 100.0) / inBed).toInt().coerceIn(0, 100) else 0
             DailyHealthRecord(
                 dateIso = d.dateIso,
                 dayStartSec = d.dayStartSec,
@@ -1702,6 +1748,8 @@ class HuaweiBleManager(
                 lightSleepMinutes = effLight,
                 remSleepMinutes = effRem,
                 awakeMinutes = effAwake,
+                napMinutes = effNapMin,
+                naps = mergedDayNaps,
                 totalSleepMinutes = effTotalSleep,
                 sleepEfficiencyPct = effPct,
                 sleepScore = sleepInfo.sleepScore,
@@ -1749,11 +1797,13 @@ class HuaweiBleManager(
             .firstOrNull { s -> latestDayWithSleep == null || s.wakeDateIso >= latestDayWithSleep.dateIso }
         if (health != null || records.isNotEmpty() || stressReadings.isNotEmpty() || latestStateSession != null) {
             val isLatestSleepTodayOrNewer = latestDayWithSleep != null && latestDayWithSleep.dateIso >= todayIso
+            val todayNaps = latestDayWithSleep?.naps.orEmpty()
+            val todayNapMinutes = latestDayWithSleep?.napMinutes ?: 0
             val todayTotalSleep = when {
                 (health?.sleepMinutes ?: 0) > 0 -> maxOf(
-                    health!!.sleepMinutes,
+                    health!!.sleepMinutes + todayNapMinutes,
                     if (isLatestSleepTodayOrNewer) latestDayWithSleep!!.totalSleepMinutes else 0,
-                    if (latestStateSession != null && latestStateSession.wakeDateIso >= todayIso) latestStateSession.totalSleepMinutes else 0
+                    if (latestStateSession != null && latestStateSession.wakeDateIso >= todayIso) latestStateSession.totalSleepMinutes + todayNapMinutes else 0
                 )
                 latestDayWithSleep != null -> latestDayWithSleep.totalSleepMinutes
                 latestStateSession != null -> latestStateSession.totalSleepMinutes
@@ -1851,6 +1901,26 @@ class HuaweiBleManager(
                 state.health.stressPoints
             }
 
+            val hrDayStartSec = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis / 1000L
+            val rawTodayHrPoints = detailed?.samples
+                ?.filter { it.type == WatchHealth.SAMPLE_HEART_RATE && it.value in 25..240 && it.timestampSec >= hrDayStartSec }
+                ?.sortedBy { it.timestampSec }
+                ?.map { HeartRatePointSnapshot(timestampSec = it.timestampSec, bpm = it.value) }
+                .orEmpty()
+            val todayHrPoints = when {
+                rawTodayHrPoints.isNotEmpty() -> {
+                    // Downsample gently if > 144 points so JSON stays compact
+                    val step = (rawTodayHrPoints.size / 144).coerceAtLeast(1)
+                    rawTodayHrPoints.filterIndexed { idx, _ -> idx % step == 0 || idx == rawTodayHrPoints.lastIndex }
+                }
+                else -> state.health.heartRatePoints.filter { it.timestampSec >= hrDayStartSec }
+            }
+
             hubStore.updateHealth(
                 HealthSummarySnapshot(
                     steps = todaySteps,
@@ -1861,6 +1931,8 @@ class HuaweiBleManager(
                     deepSleepMinutes = todayDeepSleep,
                     remSleepMinutes = latestStateSession?.remMinutes ?: sleepAnalysis.remMinutes,
                     awakeSleepMinutes = todayAwakeSleep,
+                    napMinutes = todayNapMinutes,
+                    naps = todayNaps,
                     sleepEfficiencyPct = todayEfficiency,
                     sleepScore = sleepAnalysis.sleepScore,
                     breathingScore = sleepAnalysis.breathingScore,
@@ -1868,6 +1940,7 @@ class HuaweiBleManager(
                     heartRateBpm = todayHr,
                     heartRateTimestampSec = todayHrTs,
                     restingHrBpm = todayRestingHr,
+                    heartRatePoints = todayHrPoints,
                     latestSpo2Pct = todaySpo2,
                     minSpo2Pct = todayMinSpo2,
                     skinTempC = todaySkinTemp,
@@ -1932,6 +2005,22 @@ class HuaweiBleManager(
         if (!session.isPaired) return
         scope.launch {
             applyHealthSensorSwitchesInternal()
+        }
+    }
+
+    fun setPowerSaverLevel(level: Int) {
+        hubStore.applyPowerSaverLevel(level)
+        if (session.isPaired) {
+            scope.launch {
+                applyHealthSensorSwitchesInternal()
+                val label = when (level.coerceIn(0, 3)) {
+                    0 -> "Aus (Normal)"
+                    1 -> "Leicht (+25%)"
+                    2 -> "Stark (+55%)"
+                    else -> "Ultra (+90%)"
+                }
+                appendLog(LogKind.SUCCESS, "Energiesparmodus: $label auf Uhr angewendet")
+            }
         }
     }
 

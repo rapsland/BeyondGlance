@@ -96,7 +96,9 @@ class HubStore(context: Context) {
             libreSyncIntervalMinutes = prefs.getInt(KEY_LIBRE_SYNC_MIN, 20).coerceAtLeast(0),
             marstekSyncIntervalMinutes = prefs.getInt(KEY_MARSTEK_SYNC_MIN, 30).coerceAtLeast(0),
             lastWatchAddress = prefs.getString(KEY_LAST_WATCH_ADDR, "").orEmpty(),
-            lastWatchName = prefs.getString(KEY_LAST_WATCH_NAME, "").orEmpty()
+            lastWatchName = prefs.getString(KEY_LAST_WATCH_NAME, "").orEmpty(),
+            powerSaverLevel = prefs.getInt(KEY_POWER_SAVER_LEVEL, 0).coerceIn(0, 3),
+            lastFullChargeMs = prefs.getLong(KEY_LAST_FULL_CHARGE_MS, 0L)
         )
     }
 
@@ -346,6 +348,111 @@ class HubStore(context: Context) {
             .putString(KEY_LAST_WATCH_NAME, name)
             .apply()
         _state.value = _state.value.copy(lastWatchAddress = address, lastWatchName = name)
+    }
+
+    fun recordFullCharge(nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit().putLong(KEY_LAST_FULL_CHARGE_MS, nowMs).apply()
+        _state.value = _state.value.copy(lastFullChargeMs = nowMs)
+    }
+
+    fun applyPowerSaverLevel(level: Int) {
+        val target = level.coerceIn(0, 3)
+        val cur = _state.value
+        val editor = prefs.edit()
+
+        // Snapshot normal settings before entering Power Saver from level 0
+        if (cur.powerSaverLevel == 0 && target > 0) {
+            val backup = PowerSaverBackup(
+                coreSleepEnabled = cur.coreSleepEnabled,
+                continuousHrEnabled = cur.continuousHrEnabled,
+                spo2AutoEnabled = cur.spo2AutoEnabled,
+                stressAutoEnabled = cur.stressAutoEnabled,
+                raiseToWakeEnabled = cur.raiseToWakeEnabled,
+                sedentaryReminderEnabled = cur.sedentaryReminderEnabled,
+                btLostRemindEnabled = cur.btLostRemindEnabled,
+                weatherEnabled = cur.weatherEnabled,
+                notificationBridgeEnabled = cur.notificationBridgeEnabled,
+                libreSyncIntervalMinutes = cur.libreSyncIntervalMinutes,
+                marstekSyncIntervalMinutes = cur.marstekSyncIntervalMinutes
+            )
+            editor.putString(KEY_POWER_SAVER_BACKUP, json.encodeToString(backup))
+        }
+
+        val updated = when (target) {
+            0 -> {
+                val backup = prefs.getString(KEY_POWER_SAVER_BACKUP, null)?.let {
+                    runCatching { json.decodeFromString<PowerSaverBackup>(it) }.getOrNull()
+                }
+                if (backup != null) {
+                    cur.copy(
+                        powerSaverLevel = 0,
+                        coreSleepEnabled = backup.coreSleepEnabled,
+                        continuousHrEnabled = backup.continuousHrEnabled,
+                        spo2AutoEnabled = backup.spo2AutoEnabled,
+                        stressAutoEnabled = backup.stressAutoEnabled,
+                        raiseToWakeEnabled = backup.raiseToWakeEnabled,
+                        sedentaryReminderEnabled = backup.sedentaryReminderEnabled,
+                        btLostRemindEnabled = backup.btLostRemindEnabled,
+                        weatherEnabled = backup.weatherEnabled,
+                        notificationBridgeEnabled = backup.notificationBridgeEnabled,
+                        libreSyncIntervalMinutes = backup.libreSyncIntervalMinutes,
+                        marstekSyncIntervalMinutes = backup.marstekSyncIntervalMinutes
+                    )
+                } else {
+                    cur.copy(powerSaverLevel = 0)
+                }
+            }
+            1 -> cur.copy(
+                powerSaverLevel = 1,
+                spo2AutoEnabled = false,
+                stressAutoEnabled = false,
+                sedentaryReminderEnabled = false,
+                btLostRemindEnabled = false
+            )
+            2 -> cur.copy(
+                powerSaverLevel = 2,
+                coreSleepEnabled = false,
+                spo2AutoEnabled = false,
+                stressAutoEnabled = false,
+                raiseToWakeEnabled = false,
+                sedentaryReminderEnabled = false,
+                btLostRemindEnabled = false,
+                weatherEnabled = false,
+                libreSyncIntervalMinutes = 0,
+                marstekSyncIntervalMinutes = 0
+            )
+            else -> cur.copy(
+                powerSaverLevel = 3,
+                coreSleepEnabled = false,
+                continuousHrEnabled = false,
+                spo2AutoEnabled = false,
+                stressAutoEnabled = false,
+                raiseToWakeEnabled = false,
+                sedentaryReminderEnabled = false,
+                btLostRemindEnabled = false,
+                weatherEnabled = false,
+                notificationBridgeEnabled = false,
+                libreSyncIntervalMinutes = 0,
+                marstekSyncIntervalMinutes = 0
+            )
+        }
+
+        editor
+            .putInt(KEY_POWER_SAVER_LEVEL, updated.powerSaverLevel)
+            .putBoolean(KEY_CORE_SLEEP_ENABLED, updated.coreSleepEnabled)
+            .putBoolean(KEY_CONTINUOUS_HR_ENABLED, updated.continuousHrEnabled)
+            .putBoolean(KEY_SPO2_AUTO_ENABLED, updated.spo2AutoEnabled)
+            .putBoolean(KEY_STRESS_AUTO_ENABLED, updated.stressAutoEnabled)
+            .putBoolean(KEY_RAISE_TO_WAKE, updated.raiseToWakeEnabled)
+            .putBoolean(KEY_SEDENTARY_REMINDER, updated.sedentaryReminderEnabled)
+            .putBoolean(KEY_BT_LOST_REMIND, updated.btLostRemindEnabled)
+            .putBoolean(KEY_WEATHER_ENABLED, updated.weatherEnabled)
+            .putBoolean(KEY_NOTIFY_BRIDGE_ENABLED, updated.notificationBridgeEnabled)
+            .putInt(KEY_LIBRE_SYNC_MIN, updated.libreSyncIntervalMinutes)
+            .putInt(KEY_MARSTEK_SYNC_MIN, updated.marstekSyncIntervalMinutes)
+            .apply()
+
+        _state.value = updated
     }
 
     fun loadDemoData(nowMs: Long = System.currentTimeMillis()) {
@@ -615,5 +722,8 @@ class HubStore(context: Context) {
         private const val KEY_MARSTEK_SYNC_MIN = "marstek_sync_interval_min"
         private const val KEY_LAST_WATCH_ADDR = "last_watch_addr"
         private const val KEY_LAST_WATCH_NAME = "last_watch_name"
+        private const val KEY_POWER_SAVER_LEVEL = "power_saver_level"
+        private const val KEY_POWER_SAVER_BACKUP = "power_saver_backup_json"
+        private const val KEY_LAST_FULL_CHARGE_MS = "last_full_charge_ms"
     }
 }

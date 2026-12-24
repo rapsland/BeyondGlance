@@ -186,6 +186,11 @@ internal fun DevicesTab(
                                 }
                             }
                         }
+                        Text(
+                            text = "Zuletzt voll geladen: ${formatLastFullCharge(hub.lastFullChargeMs)}",
+                            fontSize = 11.sp,
+                            color = Color(0xFF9CA3AF)
+                        )
                     }
                 }
                 if (!ble.isPaired) {
@@ -305,6 +310,20 @@ internal fun DevicesTab(
                     subtitle = "${hub.alarms.size}/5",
                     iconTint = Color(0xFF38BDF8),
                     onClick = { onOpen(Screen.ALARMS) }
+                )
+                HorizontalDivider(color = Color(0xFF1F2937))
+                val powerSaverLabel = when (hub.powerSaverLevel) {
+                    1 -> "Stufe 1: Leicht (ca. +20–30% Akku)"
+                    2 -> "Stufe 2: Stark (ca. +45–60% Akku)"
+                    3 -> "Stufe 3: Ultra (ca. +75–100% Akku)"
+                    else -> "Aus (Normalbetrieb)"
+                }
+                MenuRow(
+                    icon = Icons.Default.BatteryStd,
+                    title = "Energiesparmodus",
+                    subtitle = powerSaverLabel,
+                    iconTint = if (hub.powerSaverLevel > 0) Color(0xFF34D399) else Color(0xFF9CA3AF),
+                    onClick = { onOpen(Screen.POWER_SAVER) }
                 )
                 HorizontalDivider(color = Color(0xFF1F2937))
                 MenuRow(
@@ -1088,6 +1107,168 @@ private fun WatchAppVersionBadgeRow(
                     color = Color(0xFFFBBF24)
                 )
             }
+        }
+    }
+}
+
+private data class PowerSaverTier(
+    val level: Int,
+    val title: String,
+    val savingsBadge: String,
+    val accent: Color,
+    val summary: String,
+    val disabledItems: List<String>,
+    val keptItems: List<String>
+)
+
+@Composable
+internal fun PowerSaverScreen(
+    hub: HubState,
+    ble: BleUiState,
+    bleManager: HuaweiBleManager
+) {
+    val tiers = remember {
+        listOf(
+            PowerSaverTier(
+                level = 0,
+                title = "Aus (Normalbetrieb)",
+                savingsBadge = "0% Ersparnis",
+                accent = Color(0xFF9CA3AF),
+                summary = "Stellt deine normalen Sensor- und Sync-Einstellungen wieder her.",
+                disabledItems = emptyList(),
+                keptItems = listOf("Alle persönlich aktivierten Sensoren, Benachrichtigungen & Sync-Intervalle")
+            ),
+            PowerSaverTier(
+                level = 1,
+                title = "Stufe 1: Leicht (Alltag)",
+                savingsBadge = "+20–30% Laufzeit",
+                accent = Color(0xFF38BDF8),
+                summary = "Schaltet stromhungrige Hintergrund-Sensoren ab, ohne den Alltag einzuschränken.",
+                disabledItems = listOf("Auto-SpO2", "Auto-Stress", "Aktivitätserinnerung", "BT-Verlust-Alarm"),
+                keptItems = listOf("24h-Puls", "TruSleep", "Handgelenk drehen", "Benachrichtigungen", "Wetter")
+            ),
+            PowerSaverTier(
+                level = 2,
+                title = "Stufe 2: Stark (Ausgewogen)",
+                savingsBadge = "+45–60% Laufzeit",
+                accent = Color(0xFFFBBF24),
+                summary = "Reduziert OLED-Wakeups, Schlaf-Dauer-PPG und Hintergrund-Syncs deutlich.",
+                disabledItems = listOf("Handgelenk drehen (OLED nur per Taste)", "TruSleep", "Auto-SpO2 & Stress", "Wetter-Sync", "Auto-Sync für Libre/Marstek (nur manuell)"),
+                keptItems = listOf("24h-Puls", "Benachrichtigungen", "Health-Sync alle 2 Std.")
+            ),
+            PowerSaverTier(
+                level = 3,
+                title = "Stufe 3: Ultra (Minimalverbrauch)",
+                savingsBadge = "+75–100% Laufzeit",
+                accent = Color(0xFF34D399),
+                summary = "Maximaler Energiesparmodus — Uhr verbraucht absolutes Minimum.",
+                disabledItems = listOf("24h-Puls", "TruSleep", "Auto-SpO2 & Stress", "Handgelenk drehen", "Benachrichtigungen", "Wetter & alle Hintergrund-Syncs"),
+                keptItems = listOf("Uhrzeit & Schritte", "Wecker", "Manuelle Messungen & manueller Sync")
+            )
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Akku & Laufzeit optimieren", color = Color(0xFF34D399), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    "Wähle eine Energiesparstufe. Die App schaltet die entsprechenden Sensoren direkt auf der Uhr um und reduziert BLE-Syncs. Beim Zurückschalten auf „Aus“ werden deine vorherigen Einstellungen wiederhergestellt.",
+                    fontSize = 12.sp,
+                    color = Color(0xFFD1D5DB)
+                )
+                Text(
+                    "Aktueller Akku: ${ble.batteryLevel?.let { "$it%" } ?: "--"} · Zuletzt voll geladen: ${formatLastFullCharge(hub.lastFullChargeMs)}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF9CA3AF)
+                )
+            }
+        }
+
+        tiers.forEach { tier ->
+            val selected = hub.powerSaverLevel == tier.level
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { bleManager.setPowerSaverLevel(tier.level) },
+                colors = CardDefaults.cardColors(
+                    containerColor = if (selected) Color(0xFF17253B) else Color(0xFF111827)
+                ),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) tier.accent else Color(0xFF374151))
+                            )
+                            Text(
+                                tier.title,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF9FAFB)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(tier.accent.copy(alpha = 0.18f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                tier.savingsBadge,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tier.accent
+                            )
+                        }
+                    }
+
+                    Text(tier.summary, fontSize = 12.sp, color = Color(0xFFD1D5DB))
+
+                    if (tier.disabledItems.isNotEmpty()) {
+                        Text(
+                            "Deaktiviert: ${tier.disabledItems.joinToString(" · ")}",
+                            fontSize = 11.sp,
+                            color = Color(0xFFFCA5A5)
+                        )
+                    }
+                    if (tier.keptItems.isNotEmpty()) {
+                        Text(
+                            "Bleibt aktiv: ${tier.keptItems.joinToString(" · ")}",
+                            fontSize = 11.sp,
+                            color = Color(0xFFA7F3D0)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!ble.isPaired) {
+            Text(
+                "Hinweis: Uhr ist aktuell nicht verbunden. Die gewählte Stufe wird gespeichert und beim nächsten Verbinden automatisch auf die Uhr übertragen.",
+                fontSize = 12.sp,
+                color = Color(0xFFFBBF24)
+            )
         }
     }
 }

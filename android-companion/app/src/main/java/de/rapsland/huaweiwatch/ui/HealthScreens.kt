@@ -271,7 +271,25 @@ internal fun SleepDetailScreen(
                 if (latestWithWindow != null) {
                     val startStr = timeFmt.format(Date(latestWithWindow.sleepStartSec * 1000L))
                     val endStr = timeFmt.format(Date(latestWithWindow.sleepEndSec * 1000L))
-                    Text("Schlafzeit: $startStr – $endStr", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                    Text("Nachtschlaf: $startStr – $endStr", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                }
+                if (hub.health.napMinutes > 0 || hub.health.naps.isNotEmpty()) {
+                    val nightOnlyMin = (hub.health.sleepMinutes - hub.health.napMinutes).coerceAtLeast(0)
+                    Text(
+                        "Gesamt inkl. Nickerchen: Nacht ${formatDurationHhMm(nightOnlyMin)} + Nap ${formatDurationHhMm(hub.health.napMinutes)}",
+                        fontSize = 12.sp,
+                        color = Color(0xFF38BDF8),
+                        fontWeight = FontWeight.Medium
+                    )
+                    hub.health.naps.forEach { nap ->
+                        val ns = timeFmt.format(Date(nap.startTimeSec * 1000L))
+                        val ne = timeFmt.format(Date(nap.endTimeSec * 1000L))
+                        Text(
+                            "• Nickerchen: $ns – $ne (${formatDurationHhMm(nap.durationMinutes)})",
+                            fontSize = 12.sp,
+                            color = Color(0xFF93C5FD)
+                        )
+                    }
                 }
                 SleepStagesBar(
                     deep = hub.health.deepSleepMinutes,
@@ -349,6 +367,7 @@ internal fun SleepDetailScreen(
                             if (selectedDay.sleepStartSec > 0L && selectedDay.sleepEndSec > selectedDay.sleepStartSec) {
                                 add("${timeFmt.format(Date(selectedDay.sleepStartSec * 1000L))} – ${timeFmt.format(Date(selectedDay.sleepEndSec * 1000L))}")
                             }
+                            if (selectedDay.napMinutes > 0) add("Nap ${formatDurationHhMm(selectedDay.napMinutes)}")
                             if (selectedDay.sleepScore > 0) add("Score ${selectedDay.sleepScore}/100")
                             if (selectedDay.sleepEfficiencyPct > 0) add("Eff. ${selectedDay.sleepEfficiencyPct}%")
                         }
@@ -516,9 +535,23 @@ internal fun ActivityDetailScreen(
 }
 
 @Composable
-internal fun HeartRateDetailScreen(hub: HubState) {
+internal fun HeartRateDetailScreen(
+    hub: HubState,
+    ble: BleUiState,
+    bleManager: HuaweiBleManager
+) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
-    val strings = LocalStrings.current
+    LaunchedEffect(ble.isPaired) {
+        if (ble.isPaired) {
+            bleManager.refreshHealthIfStale(maxAgeMs = 2L * 60_000L)
+        }
+    }
+
+    val todayPts = hub.health.heartRatePoints
+    val todayMin = remember(todayPts) { todayPts.minOfOrNull { it.bpm } ?: 0 }
+    val todayMax = remember(todayPts) { todayPts.maxOfOrNull { it.bpm } ?: 0 }
+    val todayAvg = remember(todayPts) { if (todayPts.isNotEmpty()) todayPts.map { it.bpm }.average().toInt() else 0 }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -527,8 +560,7 @@ internal fun HeartRateDetailScreen(hub: HubState) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            val strings = LocalStrings.current
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Aktuelle Herzfrequenz", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
                 Text(
                     if (hub.health.heartRateBpm > 0) "${hub.health.heartRateBpm} bpm" else "-- bpm",
@@ -554,9 +586,36 @@ internal fun HeartRateDetailScreen(hub: HubState) {
         }
 
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
-            val strings = LocalStrings.current
-    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Tagesverlauf", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Tagesverlauf (Heute)", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+                    if (todayPts.isNotEmpty()) {
+                        Text(
+                            "Min $todayMin · Ø $todayAvg · Max $todayMax",
+                            fontSize = 11.sp,
+                            color = Color(0xFFD1D5DB)
+                        )
+                    }
+                }
+                if (todayPts.isNotEmpty()) {
+                    HeartRateTimelineChart(points = todayPts)
+                } else {
+                    Text(
+                        "Noch keine Puls-Verlaufspunkte für heute synchronisiert.",
+                        fontSize = 13.sp,
+                        color = Color(0xFF9CA3AF)
+                    )
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("7-Tage-Übersicht", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
                 val hrDays = hub.health.historyDays.take(7).filter { it.avgHeartRateBpm > 0 || it.minHeartRateBpm > 0 || it.maxHeartRateBpm > 0 }
                 if (hrDays.isEmpty()) {
                     Text("Noch keine Tageswerte zur Herzfrequenz vorhanden.", fontSize = 13.sp, color = Color(0xFF9CA3AF))
@@ -571,6 +630,14 @@ internal fun HeartRateDetailScreen(hub: HubState) {
                     }
                 }
             }
+        }
+
+        Button(
+            onClick = { bleManager.refreshHealthFromWatch() },
+            enabled = ble.isPaired,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Von Uhr synchronisieren")
         }
     }
 }
