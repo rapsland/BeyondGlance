@@ -18,6 +18,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.SystemClock
 import android.os.ParcelUuid
 import android.util.Log
 import de.rapsland.huaweiwatch.data.DailyHealthRecord
@@ -76,7 +77,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 data class DiscoveredWatch(
     val name: String,
@@ -136,6 +138,10 @@ class HuaweiBleManager(
 
     private val writeMutex = Mutex()
     private val p2pMutex = Mutex()
+    private val healthLock = Any()
+    private var healthJob: Job? = null
+    private var fullRequested = false
+    private val weatherSyncMutex = Mutex()
     private var presenceJob: Job? = null
     private var watchActivityProbeJob: Job? = null
     private var periodicRefreshJob: Job? = null
@@ -155,9 +161,9 @@ class HuaweiBleManager(
     private val _uiState = MutableStateFlow(BleUiState(bluetoothEnabled = adapter?.isEnabled == true))
     val uiState: StateFlow<BleUiState> = _uiState.asStateFlow()
 
-    private var gatt: BluetoothGatt? = null
+    @Volatile private var gatt: BluetoothGatt? = null
     private var writeChar: BluetoothGattCharacteristic? = null
-    private var rfcommSocket: BluetoothSocket? = null
+    @Volatile private var rfcommSocket: BluetoothSocket? = null
     private var rfcommReadJob: Job? = null
     private var connectJob: Job? = null
     private var negotiatedMtu = 185
@@ -495,6 +501,7 @@ class HuaweiBleManager(
             connectedName = watch.name,
             connectedAddress = watch.address
         )
+        if (hubStore.state.value.lastWatchAddress != watch.address) lastFullHealthSyncMs = 0L
         hubStore.saveLastWatch(watch.address, watch.name)
         appendLog(LogKind.INFO, "Verbinde mit ${watch.name} (${watch.address})…")
 
@@ -563,7 +570,7 @@ class HuaweiBleManager(
                         while (isActive) {
                             val n = input.read(buf)
                             if (n <= 0) break
-                            onIncomingBytes(buf.copyOf(n))
+                            if (rfcommSocket === socket) onIncomingBytes(buf.copyOf(n))
                         }
                     } catch (e: Exception) {
                         if (isActive) {
@@ -684,15 +691,21 @@ class HuaweiBleManager(
         rfcommReadJob = null
         runCatching { rfcommSocket?.close() }
         rfcommSocket = null
-        session.reset()
+        synchronized(healthLock) {
+            healthJob?.cancel()
+            healthJob = null
+            lastHealthRefreshStartedMs = 0
+            session.reset()
+        }
         parser.reset()
         writeDeferred?.complete(false)
         writeDeferred = null
         descriptorDeferred?.complete(false)
         descriptorDeferred = null
-        runCatching { gatt?.disconnect() }
-        runCatching { gatt?.close() }
+        val previousGatt = gatt
         gatt = null
+        runCatching { previousGatt?.disconnect() }
+        runCatching { previousGatt?.close() }
         writeChar = null
         _uiState.value = _uiState.value.copy(
             isConnecting = false,
@@ -707,6 +720,7 @@ class HuaweiBleManager(
     private fun createGattCallback(watch: DiscoveredWatch): BluetoothGattCallback {
         return object : BluetoothGattCallback() {
             override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+                if (gatt !== g) return
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     appendLog(LogKind.SUCCESS, "GATT verbunden, fordere MTU 517 an…")
                     g.requestMtu(517)
@@ -720,12 +734,14 @@ class HuaweiBleManager(
             }
 
             override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+                if (gatt !== g) return
                 negotiatedMtu = if (status == BluetoothGatt.GATT_SUCCESS) mtu else 185
                 appendLog(LogKind.INFO, "MTU: $negotiatedMtu — suche Services…")
                 g.discoverServices()
             }
 
             override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+                if (gatt !== g) return
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                     appendLog(LogKind.ERROR, "Service-Discovery fehlgeschlagen ($status)")
                     disconnectInternal(keepKeys = true)
@@ -759,10 +775,12 @@ class HuaweiBleManager(
             }
 
             override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+                if (gatt !== g) return
                 descriptorDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
             override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+                if (gatt !== g) return
                 writeDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
             }
 
@@ -770,11 +788,11 @@ class HuaweiBleManager(
             override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
                 @Suppress("DEPRECATION")
                 val value = characteristic.value ?: return
-                onIncomingBytes(value)
+                if (gatt === g) onIncomingBytes(value)
             }
 
             override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-                onIncomingBytes(value)
+                if (gatt === g) onIncomingBytes(value)
             }
         }
     }
@@ -1311,17 +1329,8 @@ class HuaweiBleManager(
                 }
             }
             "reply" -> {
-                val idx = json.optInt("idx", 0)
-                val replies = hubStore.state.value.quickReplies
-                val msg = replies.getOrNull(idx) ?: replies.firstOrNull().orEmpty()
-                if (msg.isNotBlank()) {
-                    val target = WatchNotificationListenerService.sendQuickReply(context, msg, targetIndex = 0)
-                    if (target != null) {
-                        appendLog(LogKind.SUCCESS, "Schnellantwort gesendet (#${idx + 1})")
-                    } else {
-                        appendLog(LogKind.ERROR, "Keine antwortbare Nachricht im Cache")
-                    }
-                }
+                // A template index alone cannot identify the original notification.
+                appendLog(LogKind.INFO, "Schnellantwort bitte am Telefon auswählen und bestätigen")
             }
             "findPhone" -> startPhoneRinging()
         }
@@ -1367,6 +1376,7 @@ class HuaweiBleManager(
             var lastMarstekSyncMs = System.currentTimeMillis()
             var lastWeatherSyncMs = System.currentTimeMillis()
             var lastHealthSyncMs = System.currentTimeMillis()
+            var lastBatteryCheckElapsedMs = SystemClock.elapsedRealtime()
             // Initial cached refresh on connect (no network burst)
             if (hubStore.state.value.libreAppEnabled) requestLibreRefresh(forceNetwork = false)
             if (hubStore.state.value.marstekAppEnabled && hubStore.state.value.marstekSyncIntervalMinutes > 0) {
@@ -1410,8 +1420,10 @@ class HuaweiBleManager(
                 }
                 if (now - lastHealthSyncMs >= healthIntervalMs) {
                     lastHealthSyncMs = now
+                    lastBatteryCheckElapsedMs = SystemClock.elapsedRealtime()
                     refreshHealthFromWatchInternal(fullHistory = true)
-                } else if (st.powerSaverLevel >= 2 && now - lastHealthSyncMs >= 30L * 60_000L) {
+                } else if (st.powerSaverLevel >= 2 && SystemClock.elapsedRealtime() - lastBatteryCheckElapsedMs >= 30L * 60_000L) {
+                    lastBatteryCheckElapsedMs = SystemClock.elapsedRealtime()
                     val bat = runCatching { session.batteryLevel() }.getOrNull()
                     if (bat != null) {
                         _uiState.value = _uiState.value.copy(batteryLevel = bat)
@@ -1586,10 +1598,10 @@ class HuaweiBleManager(
         }
     }
 
-    private suspend fun refreshAndPushWeatherInternal() {
+    private suspend fun refreshAndPushWeatherInternal(): Unit = weatherSyncMutex.withLock {
         val state = hubStore.state.value
-        if (!state.weatherEnabled) return
-        runCatching {
+        if (!state.weatherEnabled) return@withLock
+        runCatchingCancellable {
             val result = if (state.weatherUseGps) {
                 val coords = WeatherProvider.resolveDeviceLocation(context)
                 if (coords != null) {
@@ -1604,19 +1616,22 @@ class HuaweiBleManager(
                 WeatherProvider.fetchForCity(state.weatherCity)
             }
             hubStore.updateWeather(result.snapshot)
+            if (!session.isPaired) appendLog(LogKind.INFO, "Wetter geladen · Uhr getrennt")
             if (session.isPaired) {
-                val ok = session.pushWeather(
+                val push = session.pushWeather(
                     current = result.current,
                     forecast = result.forecast,
                     hourly = result.hourly,
                     latitude = result.latitude,
                     longitude = result.longitude
                 )
-                if (ok) {
+                if (push.currentSent && push.forecastSent && push.gpsSent == true) {
                     appendLog(
                         LogKind.SUCCESS,
-                        "Wetter an Uhr gesendet: ${result.snapshot.city} ${result.snapshot.temperatureC}°C (${result.hourly.size}h / ${result.forecast.size} Tage)"
+                        "Wetter geladen und von Uhr bestätigt: ${result.snapshot.city} ${result.snapshot.temperatureC}°C (${result.hourly.take(24).size}h / ${result.forecast.take(8).size} Tage)"
                     )
+                } else {
+                    appendLog(LogKind.ERROR, "Wetter geladen · Uhr: aktuell=${push.currentSent}, Standort=${push.gpsSent ?: "ausgelassen"}, Vorhersage=${push.forecastSent}")
                 }
             }
         }.onFailure { err ->
@@ -1627,13 +1642,13 @@ class HuaweiBleManager(
     fun refreshHealthFromWatch() {
         if (!session.isPaired) return
         scope.launch {
-            lastHealthRefreshStartedMs = System.currentTimeMillis()
             refreshHealthFromWatchInternal(fullHistory = true)
         }
     }
 
     fun refreshHealthIfStale(maxAgeMs: Long = 2L * 60_000L) {
         if (!session.isPaired) return
+        if (synchronized(healthLock) { healthJob?.isActive == true }) return
         val now = System.currentTimeMillis()
         if (now - lastFullHealthSyncMs < maxAgeMs) return
         if (now - lastHealthRefreshStartedMs < 30_000L) return
@@ -1644,34 +1659,77 @@ class HuaweiBleManager(
     }
 
     private suspend fun refreshHealthFromWatchInternal(fullHistory: Boolean = true) {
-        if (!session.isPaired) return
+        val job = synchronized(healthLock) {
+            if (!session.isPaired) return
+            val running = healthJob
+            if (running != null && !running.isCompleted) {
+                if (fullHistory) fullRequested = true
+                running
+            } else {
+                val epoch = session.connectionEpoch
+                fullRequested = fullHistory
+                lastHealthRefreshStartedMs = System.currentTimeMillis()
+                scope.launch {
+                    try {
+                        var full = fullHistory
+                        while (true) {
+                            syncHealth(full, epoch)
+                            synchronized(healthLock) {
+                                if (healthJob !== coroutineContext[Job]) return@launch
+                                if (full || !fullRequested) {
+                                    healthJob = null
+                                    return@launch
+                                }
+                                full = true
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        appendLog(LogKind.ERROR, "Health-Sync abgebrochen: ${e.message}")
+                    }
+                }.also { healthJob = it }
+            }
+        }
+        job.join()
+    }
+
+    private suspend fun syncHealth(fullHistory: Boolean, syncEpoch: Long) {
+        if (!session.isPaired || session.connectionEpoch != syncEpoch) return
+        val started = java.time.LocalDate.now()
         val state = hubStore.state.value
-        runCatching { session.batteryLevel() }.getOrNull()?.let { bat ->
+        runCatchingCancellable { session.batteryLevel() }.getOrNull()?.let { bat ->
             _uiState.value = _uiState.value.copy(batteryLevel = bat)
             if (bat >= 100) hubStore.recordFullCharge()
         }
         val health = session.fetchTodayHealth()
-        val detailed = runCatching {
+        val detailed = runCatchingCancellable {
             session.fetchHistoricalHealthDetailed(days = if (fullHistory) 7 else 1)
         }.getOrNull()
         val history = detailed?.daily.orEmpty()
         val stressReadings = if (fullHistory) {
-            runCatching { session.fetchStressHistory(days = 7) }.getOrDefault(emptyList())
+            runCatchingCancellable { session.fetchStressHistory(days = 7) }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
         val workouts0x17 = if (fullHistory) {
-            runCatching { session.fetchWorkouts(days = 14) }.getOrDefault(emptyList())
+            runCatchingCancellable { session.fetchWorkouts(days = 14) }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
         val stateBin = if (fullHistory && state.coreSleepEnabled) {
-            runCatching { session.pullTruSleepStateBin(days = 3) }.getOrDefault(ByteArray(0))
+            runCatchingCancellable { session.pullTruSleepStateBin(days = 3) }.getOrDefault(ByteArray(0))
         } else {
             ByteArray(0)
         }
-        if (fullHistory) {
-            lastFullHealthSyncMs = System.currentTimeMillis()
+        if (!session.isPaired || session.connectionEpoch != syncEpoch) {
+            appendLog(LogKind.INFO, "Health-Sync verworfen: Verbindung wurde während des Abrufs gewechselt")
+            return
+        }
+        currentCoroutineContext().ensureActive()
+        if (started != java.time.LocalDate.now()) {
+            appendLog(LogKind.INFO, "Health-Sync über Mitternacht verworfen")
+            return
         }
         val stateSessions = TruSleepAnalyzer.parseStateBinSessions(stateBin)
         val stateByDate = stateSessions.groupBy { it.wakeDateIso }
@@ -1681,7 +1739,14 @@ class HuaweiBleManager(
             dayFmt.format(Date(r.timestampSec * 1000L))
         }
 
+        val previous = state.health.takeIf { it.deviceAddress.isEmpty() || it.deviceAddress == state.lastWatchAddress }
+            ?: HealthSummarySnapshot()
+        val samples = detailed?.samples.orEmpty()
+        val typesByDay = samples.groupBy { dayFmt.format(Date(it.timestampSec * 1000L)) }
+            .mapValues { (_, points) -> points.map { it.type }.toSet() }
         val records = history.map { d ->
+            val old = previous.historyDays.find { it.dateIso == d.dateIso } ?: DailyHealthRecord()
+            val types = typesByDay[d.dateIso].orEmpty()
             val dayStress = stressByDate[d.dateIso].orEmpty()
             val avgDayStress = if (dayStress.isNotEmpty()) dayStress.map { it.score }.average().toInt() else 0
             val dayBinSessions = stateByDate[d.dateIso].orEmpty()
@@ -1730,7 +1795,7 @@ class HuaweiBleManager(
             val effRem = binSession?.remMinutes ?: sleepInfo.remMinutes
             val inBed = baseNightSleep + effAwake
             val effPct = if (d.sleepEfficiencyPct > 0) d.sleepEfficiencyPct else if (inBed > 0) ((baseNightSleep * 100.0) / inBed).toInt().coerceIn(0, 100) else 0
-            DailyHealthRecord(
+            val fresh = DailyHealthRecord(
                 dateIso = d.dateIso,
                 dayStartSec = d.dayStartSec,
                 steps = d.steps,
@@ -1756,10 +1821,23 @@ class HuaweiBleManager(
                 sleepStartSec = if (d.sleepStartSec > 0L) d.sleepStartSec else (binSession?.startTimeSec ?: 0L),
                 sleepEndSec = if (d.sleepEndSec > 0L) d.sleepEndSec else (binSession?.endTimeSec ?: 0L)
             )
+            val base = if (fresh.totalSleepMinutes > 0) fresh else old.copy(dateIso = d.dateIso, dayStartSec = d.dayStartSec)
+            base.copy(
+                steps = if (WatchHealth.SAMPLE_STEPS in types) fresh.steps else old.steps,
+                caloriesKcal = if (WatchHealth.SAMPLE_CALORIES in types) fresh.caloriesKcal else old.caloriesKcal,
+                distanceMeters = if (WatchHealth.SAMPLE_DISTANCE in types) fresh.distanceMeters else old.distanceMeters,
+                avgHeartRateBpm = if (fresh.avgHeartRateBpm > 0) fresh.avgHeartRateBpm else old.avgHeartRateBpm,
+                minHeartRateBpm = if (fresh.minHeartRateBpm > 0) fresh.minHeartRateBpm else old.minHeartRateBpm,
+                maxHeartRateBpm = if (fresh.maxHeartRateBpm > 0) fresh.maxHeartRateBpm else old.maxHeartRateBpm,
+                restingHrBpm = if (fresh.restingHrBpm > 0) fresh.restingHrBpm else old.restingHrBpm,
+                avgSpo2Pct = if (fresh.avgSpo2Pct > 0) fresh.avgSpo2Pct else old.avgSpo2Pct,
+                minSpo2Pct = if (fresh.minSpo2Pct > 0) fresh.minSpo2Pct else old.minSpo2Pct,
+                skinTempC = if (fresh.skinTempC > 0) fresh.skinTempC else old.skinTempC,
+                avgStress = if (fresh.avgStress > 0) fresh.avgStress else old.avgStress
+            )
         }
 
         val fallbackWorkouts = WatchWorkouts.fromStatusSegments(detailed?.statusSegments.orEmpty())
-            .filter { fb -> workouts0x17.none { abs(it.startTimeSec - fb.startTimeSec) <= 180L } }
         val mergedWorkouts = (workouts0x17 + fallbackWorkouts)
             .sortedByDescending { it.startTimeSec }
             .map { w ->
@@ -1775,34 +1853,32 @@ class HuaweiBleManager(
                     steps = w.steps,
                     hrMin = w.hrMin,
                     hrMax = w.hrMax,
+                    deviceAddress = state.lastWatchAddress,
                     source = w.source
                 )
             }
-        if (fullHistory && mergedWorkouts.isNotEmpty()) {
-            hubStore.updateWorkouts(mergedWorkouts)
-        }
         val todayIso = dayFmt.format(Date())
-        val mergedRecords = (records + state.health.historyDays.filter { old -> records.none { it.dateIso == old.dateIso } })
+        val mergedRecords = (records + previous.historyDays.filter { old -> records.none { it.dateIso == old.dateIso } })
             .sortedByDescending { it.dateIso }
             .take(14)
 
-        // Never overwrite cached health data with partial/stale data if the watch disconnected mid-sync
-        if (!session.isPaired && health == null && records.isEmpty()) {
-            return
-        }
-
-        // Only consider sessions/records from the most recent date — never mix a 2-day-old session into today
-        val latestDayWithSleep = mergedRecords.firstOrNull { it.totalSleepMinutes > 0 }
-        val latestStateSession = stateSessions
-            .firstOrNull { s -> latestDayWithSleep == null || s.wakeDateIso >= latestDayWithSleep.dateIso }
-        if (health != null || records.isNotEmpty() || stressReadings.isNotEmpty() || latestStateSession != null) {
-            val isLatestSleepTodayOrNewer = latestDayWithSleep != null && latestDayWithSleep.dateIso >= todayIso
+        val todayTypes = typesByDay[todayIso].orEmpty()
+        val reported = health?.reported.orEmpty()
+        val now = System.currentTimeMillis()
+        val times = previous.syncedAt.toMutableMap()
+        fun mark(key: String) { times[key] = now }
+        if (mergedWorkouts.isNotEmpty() && fullHistory) mark("workouts")
+        if (records.isNotEmpty()) mark("history")
+        if (stressReadings.isNotEmpty()) mark("stress")
+        val latestDayWithSleep = records.firstOrNull { it.dateIso == todayIso && it.totalSleepMinutes > 0 }
+        val latestStateSession = stateByDate[todayIso]?.maxByOrNull { it.totalSleepMinutes }
+        if (health != null || records.isNotEmpty() || stressReadings.isNotEmpty() || latestStateSession != null || mergedWorkouts.isNotEmpty()) {
             val todayNaps = latestDayWithSleep?.naps.orEmpty()
             val todayNapMinutes = latestDayWithSleep?.napMinutes ?: 0
             val todayTotalSleep = when {
                 (health?.sleepMinutes ?: 0) > 0 -> maxOf(
                     health!!.sleepMinutes + todayNapMinutes,
-                    if (isLatestSleepTodayOrNewer) latestDayWithSleep!!.totalSleepMinutes else 0,
+                    latestDayWithSleep?.totalSleepMinutes ?: 0,
                     if (latestStateSession != null && latestStateSession.wakeDateIso >= todayIso) latestStateSession.totalSleepMinutes + todayNapMinutes else 0
                 )
                 latestDayWithSleep != null -> latestDayWithSleep.totalSleepMinutes
@@ -1827,47 +1903,60 @@ class HuaweiBleManager(
                 val inBed = todayTotalSleep + todayAwakeSleep
                 if (inBed > 0) ((todayTotalSleep * 100.0) / inBed).toInt().coerceIn(0, 100) else 0
             }
-            val todaySteps = if ((health?.steps ?: 0) > 0) health!!.steps else (records.firstOrNull { it.steps > 0 }?.steps ?: 0)
-            val todayCal = if ((health?.caloriesKcal ?: 0) > 0) health!!.caloriesKcal else (records.firstOrNull { it.caloriesKcal > 0 }?.caloriesKcal ?: 0)
-            val todayDist = if ((health?.distanceMeters ?: 0) > 0) health!!.distanceMeters else (records.firstOrNull { it.distanceMeters > 0 }?.distanceMeters ?: 0)
+            val todayRecord = history.firstOrNull { it.dateIso == todayIso }
+            fun total(key: String, type: Int, direct: Int?, daily: Int?, cached: Int): Int {
+                val value = when (type) {
+                    in reported -> direct
+                    in todayTypes -> daily
+                    else -> null
+                } ?: return cached
+                mark(key)
+                return value
+            }
+            val todaySteps = total("steps", WatchHealth.SAMPLE_STEPS, health?.steps, todayRecord?.steps, previous.steps)
+            val todayCal = total("calories", WatchHealth.SAMPLE_CALORIES, health?.caloriesKcal, todayRecord?.caloriesKcal, previous.caloriesKcal)
+            val todayDist = total("distance", WatchHealth.SAMPLE_DISTANCE, health?.distanceMeters, todayRecord?.distanceMeters, previous.distanceMeters)
             val latestSampleHr = detailed?.samples
-                ?.filter { it.type == WatchHealth.SAMPLE_HEART_RATE && it.value in 25..240 }
+                ?.filter { it.type == WatchHealth.SAMPLE_HEART_RATE && it.value in 25..240 && dayFmt.format(Date(it.timestampSec * 1000L)) == todayIso }
                 ?.maxByOrNull { it.timestampSec }
+            val directHr = health?.takeIf { it.heartRateBpm > 0 &&
+                dayFmt.format(Date(it.heartRateTimestampSec * 1000L)) == todayIso }
             val todayHr = when {
-                (health?.heartRateBpm ?: 0) > 0 -> health!!.heartRateBpm
+                directHr != null -> directHr.heartRateBpm
                 latestSampleHr != null -> latestSampleHr.value
-                else -> records.firstOrNull { it.avgHeartRateBpm > 0 }?.avgHeartRateBpm ?: 0
+                else -> todayRecord?.avgHeartRateBpm ?: 0
             }
             val todayHrTs = when {
-                (health?.heartRateTimestampSec ?: 0L) > 0L -> health!!.heartRateTimestampSec
+                directHr != null -> directHr.heartRateTimestampSec
                 latestSampleHr != null -> latestSampleHr.timestampSec
                 else -> 0L
             }
-            val todayRestingHr = if ((health?.restingHeartRateBpm ?: 0) > 0) health!!.restingHeartRateBpm else (records.firstOrNull { it.restingHrBpm > 0 }?.restingHrBpm ?: 0)
+            val todayRestingHr = if ((health?.restingHeartRateBpm ?: 0) > 0) health!!.restingHeartRateBpm else (todayRecord?.restingHeartRateBpm ?: 0)
             val latestSampleSpo2 = detailed?.samples
-                ?.filter { it.type == WatchHealth.SAMPLE_SPO2 && it.value in 70..100 }
+                ?.filter { it.type == WatchHealth.SAMPLE_SPO2 && it.value in 70..100 && dayFmt.format(Date(it.timestampSec * 1000L)) == todayIso }
                 ?.maxByOrNull { it.timestampSec }
             val todaySpo2 = when {
                 (health?.latestSpo2Pct ?: 0) > 0 -> health!!.latestSpo2Pct
                 latestSampleSpo2 != null -> latestSampleSpo2.value
-                else -> records.firstOrNull { it.avgSpo2Pct > 0 }?.avgSpo2Pct ?: 0
+                else -> todayRecord?.avgSpo2Pct ?: 0
             }
-            val todayMinSpo2 = if ((health?.minSpo2Pct ?: 0) > 0) health!!.minSpo2Pct else (records.firstOrNull { it.minSpo2Pct > 0 }?.minSpo2Pct ?: 0)
-            val todaySkinTemp = if ((health?.skinTempC ?: 0f) > 20f) health!!.skinTempC else (records.firstOrNull { it.skinTempC > 20f }?.skinTempC ?: 0f)
+            val todayMinSpo2 = health?.minSpo2Pct?.takeIf { it > 0 } ?: todayRecord?.minSpo2Pct ?: 0
+            val todaySkinTemp = if ((health?.skinTempC ?: 0f) > 20f) health!!.skinTempC else (todayRecord?.skinTempC ?: 0f)
 
+            val nightStart = latestDayWithSleep?.sleepStartSec ?: latestStateSession?.startTimeSec ?: 0L
+            val nightEnd = latestDayWithSleep?.sleepEndSec ?: latestStateSession?.endTimeSec ?: 0L
+            val nightMin = samples.filter { nightStart > 0 && it.timestampSec in nightStart..nightEnd &&
+                it.type == WatchHealth.SAMPLE_SPO2 && it.value in 70..100 }.minOfOrNull { it.value } ?: 0
             val sleepAnalysis = TruSleepAnalyzer.analyze(
                 deepMin = todayDeepSleep,
                 lightMin = todayLightSleep,
                 awakeMin = todayAwakeSleep,
-                minSpo2Pct = todayMinSpo2,
-                stateBin = stateBin
+                minSpo2Pct = nightMin
             )
 
             val statusSleepSegs = detailed?.statusSegments.orEmpty()
                 .filter { seg ->
-                    val inWindow = latestDayWithSleep != null &&
-                        latestDayWithSleep.sleepEndSec > 0L &&
-                        seg.startTimeSec in (latestDayWithSleep.sleepStartSec - 300L)..(latestDayWithSleep.sleepEndSec + 300L)
+                    val inWindow = nightStart > 0 && seg.startTimeSec in nightStart until nightEnd && seg.endTimeSec > seg.startTimeSec
                     inWindow && (seg.type == WatchHealth.STATUS_DEEP_SLEEP || seg.type == WatchHealth.STATUS_LIGHT_SLEEP || seg.type == WatchHealth.STATUS_AWAKE_OR_STAND)
                 }
                 .sortedBy { it.startTimeSec }
@@ -1879,26 +1968,14 @@ class HuaweiBleManager(
                     }
                     SleepSegmentSnapshot(seg.startTimeSec, seg.endTimeSec, stage)
                 }
-            val sleepSegs = if (statusSleepSegs.isNotEmpty()) {
-                statusSleepSegs
-            } else {
-                synthesizeHypnogram(
-                    deepMin = todayDeepSleep,
-                    lightMin = todayLightSleep,
-                    remMin = latestStateSession?.remMinutes ?: sleepAnalysis.remMinutes,
-                    awakeMin = todayAwakeSleep,
-                    endSec = latestStateSession?.endTimeSec ?: ((System.currentTimeMillis() / 1000L) - 3600L)
-                )
-            }
-
-            val latestStress = stressReadings.lastOrNull()?.score ?: state.health.latestStressScore
-            val avgStress = if (stressReadings.isNotEmpty()) stressReadings.map { it.score }.average().toInt() else state.health.avgStressScore
+            val latestStress = stressReadings.lastOrNull()?.score ?: previous.latestStressScore
+            val avgStress = if (stressReadings.isNotEmpty()) stressReadings.map { it.score }.average().toInt() else previous.avgStressScore
             val stressSnapshots = if (stressReadings.isNotEmpty()) {
                 stressReadings.takeLast(48).map { s ->
                     StressPointSnapshot(timestampSec = s.timestampSec, score = s.score, testType = s.testType)
                 }
             } else {
-                state.health.stressPoints
+                previous.stressPoints
             }
 
             val hrDayStartSec = java.util.Calendar.getInstance().apply {
@@ -1918,14 +1995,36 @@ class HuaweiBleManager(
                     val step = (rawTodayHrPoints.size / 144).coerceAtLeast(1)
                     rawTodayHrPoints.filterIndexed { idx, _ -> idx % step == 0 || idx == rawTodayHrPoints.lastIndex }
                 }
-                else -> state.health.heartRatePoints.filter { it.timestampSec >= hrDayStartSec }
+                else -> previous.heartRatePoints.filter { it.timestampSec >= hrDayStartSec }
             }
 
-            hubStore.updateHealth(
-                HealthSummarySnapshot(
+            if (todayHr > 0) mark("pulse")
+            if (todayRestingHr > 0) mark("resting")
+            if (todaySpo2 > 0) mark("spo2")
+            if (todaySkinTemp > 20f) mark("temperature")
+            var snapshot = previous.copy(
+                    deviceAddress = state.lastWatchAddress,
                     steps = todaySteps,
                     caloriesKcal = todayCal,
                     distanceMeters = todayDist,
+                    heartRateBpm = if (todayHr > 0) todayHr else previous.heartRateBpm,
+                    heartRateTimestampSec = if (todayHrTs > 0) todayHrTs else previous.heartRateTimestampSec,
+                    restingHrBpm = if (todayRestingHr > 0) todayRestingHr else previous.restingHrBpm,
+                    heartRatePoints = todayHrPoints,
+                    latestSpo2Pct = if (todaySpo2 > 0) todaySpo2 else previous.latestSpo2Pct,
+                    minSpo2Pct = if (todayMinSpo2 > 0) todayMinSpo2 else previous.minSpo2Pct,
+                    skinTempC = if (todaySkinTemp > 0) todaySkinTemp else previous.skinTempC,
+                    latestStressScore = latestStress,
+                    avgStressScore = avgStress,
+                    stressPoints = stressSnapshots,
+                    historyDays = mergedRecords,
+                    updatedAtMs = now
+            )
+            val hasSleepDetail = latestDayWithSleep != null || latestStateSession != null
+            val previousSleepToday = previous.today("sleep", previous.sleepMinutes) != null
+            if (todayTotalSleep > 0 && (hasSleepDetail || !previousSleepToday)) {
+                mark("sleep")
+                snapshot = snapshot.copy(
                     sleepMinutes = todayTotalSleep,
                     shallowSleepMinutes = todayLightSleep,
                     deepSleepMinutes = todayDeepSleep,
@@ -1935,62 +2034,31 @@ class HuaweiBleManager(
                     naps = todayNaps,
                     sleepEfficiencyPct = todayEfficiency,
                     sleepScore = sleepAnalysis.sleepScore,
-                    breathingScore = sleepAnalysis.breathingScore,
+                    breathingScore = if (nightMin == 0 && previousSleepToday && previous.nightStart == nightStart &&
+                        previous.nightEnd == nightEnd && nightStart > 0) previous.breathingScore else sleepAnalysis.breathingScore,
+                    nightStart = nightStart,
+                    nightEnd = nightEnd,
                     isRemEstimated = sleepAnalysis.isRemEstimated,
-                    heartRateBpm = todayHr,
-                    heartRateTimestampSec = todayHrTs,
-                    restingHrBpm = todayRestingHr,
-                    heartRatePoints = todayHrPoints,
-                    latestSpo2Pct = todaySpo2,
-                    minSpo2Pct = todayMinSpo2,
-                    skinTempC = todaySkinTemp,
-                    latestStressScore = latestStress,
-                    avgStressScore = avgStress,
-                    stressPoints = stressSnapshots,
                     truSleepStateBytes = stateBin.size,
-                    truSleepDataBytes = 0,
-                    sleepSegments = sleepSegs,
-                    historyDays = mergedRecords,
-                    updatedAtMs = health?.updatedAtMs ?: System.currentTimeMillis()
+                    sleepSegments = statusSleepSegs.ifEmpty {
+                        if (nightStart > 0 && previous.nightStart == nightStart && previous.nightEnd == nightEnd)
+                            previous.sleepSegments else emptyList()
+                    }
                 )
-            )
-            appendLog(
-                LogKind.SUCCESS,
-                "Health-Sync: $todaySteps Schritte, Puls $todayHr bpm, SpO2 ${todaySpo2}%, Stress $latestStress, Schlaf ${todayTotalSleep}m (Score ${sleepAnalysis.sleepScore}), ${records.size} Tage, ${mergedWorkouts.size} Trainings"
-            )
-        }
-    }
-
-    private fun synthesizeHypnogram(
-        deepMin: Int,
-        lightMin: Int,
-        remMin: Int,
-        awakeMin: Int,
-        endSec: Long
-    ): List<SleepSegmentSnapshot> {
-        val totalMin = deepMin + lightMin + awakeMin
-        if (totalMin <= 0) return emptyList()
-        val pureLight = (lightMin - remMin).coerceAtLeast(0)
-        // Build 4 sleep cycles proportional to measured stage durations
-        val startSec = endSec - totalMin * 60L
-        val cycles = 4
-        val out = mutableListOf<SleepSegmentSnapshot>()
-        var cursor = startSec
-        for (c in 0 until cycles) {
-            val l1 = (pureLight / (cycles * 2)).coerceAtLeast(if (pureLight > 0) 1 else 0)
-            val d = (deepMin / cycles).coerceAtLeast(if (c < 2 && deepMin > 0) 1 else 0)
-            val l2 = (pureLight / (cycles * 2)).coerceAtLeast(0)
-            val r = (remMin / cycles).coerceAtLeast(if (c > 0 && remMin > 0) 1 else 0)
-            val w = if (c == 2 && awakeMin > 0) awakeMin else 0
-            listOf(3 to l1, 4 to d, 3 to l2, 2 to r, 1 to w).forEach { (stage, mins) ->
-                if (mins > 0) {
-                    val segEnd = cursor + mins * 60L
-                    out.add(SleepSegmentSnapshot(cursor, segEnd, stage))
-                    cursor = segEnd
-                }
             }
+            currentCoroutineContext().ensureActive()
+            val changed = times.filterValues { it == now }.keys
+            if (changed.isEmpty()) return
+            synchronized(healthLock) {
+                if (!session.isPaired || session.connectionEpoch != syncEpoch) return
+                if (fullHistory && mergedWorkouts.isNotEmpty()) hubStore.updateWorkouts(mergedWorkouts)
+                hubStore.updateHealth(snapshot.copy(syncedAt = times))
+                if (fullHistory && changed.containsAll(listOf("steps", "history", "stress"))) lastFullHealthSyncMs = now
+            }
+            appendLog(LogKind.INFO, "Health aktualisiert: ${changed.joinToString()} · ${workouts0x17.size} Trainings, ${fallbackWorkouts.size} Aktivitäten")
+        } else {
+            appendLog(LogKind.ERROR, "Keine Gesundheitsdaten empfangen. Letzter Stand bleibt erhalten.")
         }
-        return out
     }
 
     fun syncWatchTimeNow() {
@@ -2329,9 +2397,8 @@ class HuaweiBleManager(
         }
     }
 
-    fun testQuickReply(replyText: String): String? {
-        return WatchNotificationListenerService.sendQuickReply(context, replyText, targetIndex = 0)
-    }
+    fun sendQuickReply(replyText: String, target: WatchNotificationListenerService.ReplyTarget): String? =
+        WatchNotificationListenerService.sendQuickReply(context, replyText, target)
 
     fun clearLogs() {
         _uiState.value = _uiState.value.copy(logs = emptyList())

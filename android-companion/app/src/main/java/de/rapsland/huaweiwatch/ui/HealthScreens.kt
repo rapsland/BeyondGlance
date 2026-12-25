@@ -52,12 +52,9 @@ internal fun HealthHomeTab(
     onOpen: (Screen) -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
-    val statusLine = buildString {
-        append(if (ble.isPaired) "GT 2 Pro verbunden" else "Nicht verbunden")
-        if (hub.health.updatedAtMs > 0L) {
-            append(" · Stand ${timeFmt.format(Date(hub.health.updatedAtMs))}")
-        }
-    }
+    val statusLine = if (ble.isPaired) "GT 2 Pro verbunden" else "Nicht verbunden"
+    val syncFormat = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
+    fun syncTime(key: String) = hub.health.syncedAt[key]?.let { " · Sync ${syncFormat.format(Date(it))}" }.orEmpty()
 
     val strings = LocalStrings.current
     Column(
@@ -69,11 +66,11 @@ internal fun HealthHomeTab(
     ) {
         Text(statusLine, fontSize = 12.sp, color = Color(0xFF9CA3AF))
 
-        val distKm = String.format(Locale.GERMANY, "%.2f", hub.health.distanceMeters / 1000.0)
+        val distKm = hub.health.today("distance", hub.health.distanceMeters)?.let { String.format(Locale.GERMANY, "%.2f", it / 1000.0) } ?: "–"
         MetricCard(
             title = strings.activityTitle,
-            value = if (hub.health.hasValue) "${hub.health.steps} ${strings.stepsUnit}" else "-- ${strings.stepsUnit}",
-            subtitle = if (hub.health.hasValue) "${hub.health.caloriesKcal} kcal · $distKm km" else strings.syncFromWatch,
+            value = if (hub.health.hasValue) "${hub.health.today("steps", hub.health.steps) ?: "–"} ${strings.stepsUnit}" else "-- ${strings.stepsUnit}",
+            subtitle = if (hub.health.hasValue) "${hub.health.today("calories", hub.health.caloriesKcal) ?: "–"} kcal · $distKm km" else strings.syncFromWatch,
             accent = Color(0xFF34D399),
             icon = Icons.AutoMirrored.Filled.DirectionsWalk,
             onClick = { onOpen(Screen.ACTIVITY) }
@@ -92,23 +89,23 @@ internal fun HealthHomeTab(
         MetricCard(
             title = strings.heartRateTitle,
             value = if (hub.health.heartRateBpm > 0) "${hub.health.heartRateBpm} bpm" else "-- bpm",
-            subtitle = hrSubtitle,
+            subtitle = hrSubtitle + syncTime("pulse"),
             accent = Color(0xFFF87171),
             icon = Icons.Default.Favorite,
             onClick = { onOpen(Screen.HEART) }
         )
 
         val sleepValue = if (hub.health.sleepScore > 0) {
-            "${hub.health.formattedSleep()} · Score ${hub.health.sleepScore}"
+            "${hub.health.formattedSleep()} · Berechneter Score ${hub.health.sleepScore}"
         } else {
             hub.health.formattedSleep()
         }
         MetricCard(
-            title = strings.sleepTitle,
+            title = strings.sleepTitle + syncTime("sleep"),
             value = sleepValue,
             subtitle = if (hub.health.deepSleepMinutes > 0 || hub.health.shallowSleepMinutes > 0 || hub.health.awakeSleepMinutes > 0) {
-                val remPart = if (hub.health.remSleepMinutes > 0) " · REM ${hub.health.remSleepMinutes}m" else ""
-                "Deep ${hub.health.deepSleepMinutes}m · Light ${hub.health.shallowSleepMinutes}m$remPart · Awake ${hub.health.awakeSleepMinutes}m"
+                val remPart = if (hub.health.remSleepMinutes > 0) " · REM geschätzt ${hub.health.remSleepMinutes}m" else ""
+                "Tief ${hub.health.deepSleepMinutes}m · Leicht ${hub.health.shallowSleepMinutes}m$remPart · Wach ${hub.health.awakeSleepMinutes}m"
             } else {
                 strings.sleepTitle
             },
@@ -131,7 +128,7 @@ internal fun HealthHomeTab(
         MetricCard(
             title = strings.spo2TempTitle,
             value = spo2Value,
-            subtitle = spo2Subtitle,
+            subtitle = spo2Subtitle + syncTime("spo2"),
             accent = Color(0xFF06B6D4),
             icon = Icons.Default.MonitorHeart,
             onClick = { onOpen(Screen.SPO2_TEMP) }
@@ -143,14 +140,14 @@ internal fun HealthHomeTab(
             "--"
         }
         val stressSub = if (hub.health.avgStressScore > 0) {
-            "Ø ${hub.health.avgStressScore} · Automatischer Stresstest (0x20)"
+            "Ø ${hub.health.avgStressScore}"
         } else {
             "Stressverlauf & Tagesdurchschnitt"
         }
         MetricCard(
             title = strings.stressTitle,
             value = stressValue,
-            subtitle = stressSub,
+            subtitle = stressSub + syncTime("stress"),
             accent = Color(0xFFA855F7),
             icon = Icons.Default.SelfImprovement,
             onClick = { onOpen(Screen.STRESS) }
@@ -251,7 +248,7 @@ internal fun SleepDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Heutiger Schlaf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    Text("Letzter Schlaf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     Text(todayDateLabel, fontSize = 12.sp, color = Color(0xFF9CA3AF))
                 }
                 Text(
@@ -262,8 +259,8 @@ internal fun SleepDetailScreen(
                 )
                 if (hub.health.sleepScore > 0 || hub.health.breathingScore > 0 || hub.health.sleepEfficiencyPct > 0) {
                     val parts = buildList {
-                        if (hub.health.sleepScore > 0) add("Schlaf-Score: ${hub.health.sleepScore}/100")
-                        if (hub.health.breathingScore > 0) add("Atemqualität: ${hub.health.breathingScore}/100")
+                        if (hub.health.sleepScore > 0) add("Schlaf-Score (berechnet): ${hub.health.sleepScore}/100")
+                        if ("sleep" in hub.health.syncedAt && hub.health.breathingScore > 0) add("Atemqualität (geschätzt): ${hub.health.breathingScore}/100")
                         if (hub.health.sleepEfficiencyPct > 0) add("Effizienz: ${hub.health.sleepEfficiencyPct}%")
                     }
                     Text(parts.joinToString(" · "), fontSize = 13.sp, color = Color(0xFFA7F3D0))
@@ -300,10 +297,10 @@ internal fun SleepDetailScreen(
             }
         }
 
-        if (hub.health.sleepSegments.isNotEmpty()) {
+        if ("sleep" in hub.health.syncedAt && hub.health.sleepSegments.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Schlafanalyse (Phasenverlauf)", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    Text("Schlafphasen laut Uhr", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     SleepHypnogramChart(hub.health.sleepSegments)
                 }
             }
@@ -389,11 +386,7 @@ internal fun SleepDetailScreen(
             }
         }
 
-        val noteText = if (!hub.health.isRemEstimated && hub.health.truSleepStateBytes > 0) {
-            "TruSleep Rohdaten via 0x2C (${hub.health.truSleepStateBytes} B) dekodiert."
-        } else {
-            "Hinweis: Schlafphasen (Tief/Leicht/Wach) direkt über 0x07/0x0D; REM, Schlaf-Score & Atemqualität physiologisch über TruSleepAnalyzer berechnet."
-        }
+        val noteText = "Der Verlauf zeigt Zeitabschnitte der Uhr. REM ist geschätzt. Bei fehlenden Phasen werden auch die Phasensummen geschätzt. Die App berechnet den Schlafscore und schätzt die Atemqualität nur mit nächtlichen SpO₂-Werten."
         Text(
             noteText,
             fontSize = 12.sp,
@@ -414,7 +407,7 @@ private fun SleepPhaseAnalysisList(
         SleepPhaseBarRow("Tiefschlaf", "Ziel 15–25%", deep, (deep * 100) / total, Color(0xFF6366F1))
         SleepPhaseBarRow("Leichtschlaf", null, light, (light * 100) / total, Color(0xFF38BDF8))
         if (rem > 0) {
-            SleepPhaseBarRow("REM", "Ziel 20–25%", rem, (rem * 100) / total, Color(0xFFA855F7))
+            SleepPhaseBarRow("REM (geschätzt)", "Ziel 20–25%", rem, (rem * 100) / total, Color(0xFFA855F7))
         }
         SleepPhaseBarRow("Wachphasen", "Ziel <10%", awake, (awake * 100) / total, Color(0xFFFBBF24))
     }
@@ -493,9 +486,9 @@ internal fun ActivityDetailScreen(
             val strings = LocalStrings.current
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Heute", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
-                val distKm = String.format(Locale.GERMANY, "%.2f", hub.health.distanceMeters / 1000.0)
-                Text("${hub.health.steps} Schritte", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFF34D399))
-                Text("${hub.health.caloriesKcal} kcal · $distKm km", fontSize = 14.sp, color = Color(0xFFD1D5DB))
+                val distKm = hub.health.today("distance", hub.health.distanceMeters)?.let { String.format(Locale.GERMANY, "%.2f", it / 1000.0) } ?: "–"
+                Text("${hub.health.today("steps", hub.health.steps) ?: "–"} Schritte", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color(0xFF34D399))
+                Text("${hub.health.today("calories", hub.health.caloriesKcal) ?: "–"} kcal · $distKm km", fontSize = 14.sp, color = Color(0xFFD1D5DB))
             }
         }
 

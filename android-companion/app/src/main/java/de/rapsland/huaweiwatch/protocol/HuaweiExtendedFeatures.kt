@@ -297,6 +297,11 @@ object WatchStress {
         if (data.size < 48 + 66) return emptyList()
         val version = ((data[10].toInt() and 0xFF) shl 8) or (data[11].toInt() and 0xFF)
         if (version != 3) return emptyList()
+        val declaredPayloadSize = (0 until 8).fold(0L) { acc, i -> (acc shl 8) or (data[i].toLong() and 0xFFL) }
+        val actualPayloadSize = data.size - 48
+        if (declaredPayloadSize != actualPayloadSize.toLong() || actualPayloadSize <= 0 || actualPayloadSize % 66 != 0) {
+            return emptyList()
+        }
         fun u32Be(off: Int): Long =
             ((data[off].toLong() and 0xFFL) shl 24) or
                 ((data[off + 1].toLong() and 0xFFL) shl 16) or
@@ -304,7 +309,7 @@ object WatchStress {
                 (data[off + 3].toLong() and 0xFFL)
         val out = mutableListOf<StressReading>()
         var off = 48
-        while (off + 66 <= data.size) {
+        while (off < data.size) {
             val startSec = u32Be(off)
             val endSec = u32Be(off + 4)
             val score = data[off + 12].toInt() and 0xFF
@@ -627,13 +632,13 @@ object TruSleepAnalyzer {
 
         // Breathing quality score (0..100) from overnight SpO2 nadir & awakenings
         val spo2Base = when {
-            minSpo2Pct <= 0 -> 88
+            minSpo2Pct <= 0 -> 0
             minSpo2Pct >= 95 -> 96
             minSpo2Pct >= 90 -> 82 + (minSpo2Pct - 90) * 3
             else -> (minSpo2Pct - 10).coerceIn(40, 80)
         }
         val wakePenalty = (awakeMin / 15).coerceAtMost(15)
-        val breathingScore = (spo2Base - wakePenalty).coerceIn(40, 100)
+        val breathingScore = if (spo2Base <= 0) 0 else (spo2Base - wakePenalty).coerceIn(40, 100)
 
         return SleepAnalysis(
             remMinutes = remMinutes,

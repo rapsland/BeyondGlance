@@ -1,6 +1,6 @@
 # BeyondGlance Watch – Companion & Watch-Apps für Huawei Watch GT 2 Pro
 
-**BeyondGlance Watch** (`v1.8.7`) ist eine eigenständige Android-Companion-App mit eigenen LiteOS-Watch-Apps für die **Huawei Watch GT 2 Pro** (`454×454` AMOLED) — **ohne Huawei-Konto, ohne Werbung und ohne Cloud-Zwang**. Alle Daten bleiben lokal auf deinem Smartphone und deiner Uhr.
+**BeyondGlance Watch** (`v1.19.3`) ist eine eigenständige Android-Companion-App mit eigenen LiteOS-Watch-Apps für die **Huawei Watch GT 2 Pro** (`454×454` AMOLED) — **ohne Huawei-Konto, ohne Werbung und ohne Cloud-Zwang**. Alle Daten bleiben lokal auf deinem Smartphone und deiner Uhr.
 
 ---
 

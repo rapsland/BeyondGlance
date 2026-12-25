@@ -29,6 +29,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class WatchNotificationListenerService : NotificationListenerService() {
 
+    data class ReplyTarget(val key: String, val revision: Long, val sender: String)
+
     private data class ForwardedEntry(
         val watchId: Int,
         val msgType: Int,
@@ -37,10 +39,19 @@ class WatchNotificationListenerService : NotificationListenerService() {
     )
 
     private val activeKeyMap = ConcurrentHashMap<String, ForwardedEntry>()
-    private val recentDedupeMap = ConcurrentHashMap<String, Long>()
+    private val pending = mutableMapOf<String, Long>()
+
+    override fun onListenerDisconnected() {
+        synchronized(replyableLock) {
+            pending.clear()
+            replyableNotifications.clear()
+        }
+        super.onListenerDisconnected()
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        synchronized(replyableLock) { replyableNotifications.removeAll { it.key == sbn.key } }
         val pkg = sbn.packageName ?: return
         val app = applicationContext as? BeyondGlanceApp ?: return
         val state = app.hubStore.state.value
@@ -90,24 +101,16 @@ class WatchNotificationListenerService : NotificationListenerService() {
         val nowMs = System.currentTimeMillis()
         val contentFingerprint = (pkg + "|" + finalTitle + "|" + body).hashCode()
 
-        // Deduplicate rapid WhatsApp/messenger summary re-posts within 3 seconds
-        val prev = activeKeyMap[sbn.key]
-        if (prev != null && prev.fingerprint == contentFingerprint && (nowMs - prev.timestampMs) < 3_000L) {
-            return
-        }
-        val dedupeKey = "$pkg:$contentFingerprint"
-        val prevGlobalMs = recentDedupeMap[dedupeKey]
-        if (prevGlobalMs != null && (nowMs - prevGlobalMs) < 3_000L) {
-            return
-        }
-        recentDedupeMap[dedupeKey] = nowMs
-        if (recentDedupeMap.size > 128) {
-            val cutoff = nowMs - 10_000L
-            recentDedupeMap.entries.removeIf { it.value < cutoff }
-        }
-
         val postSec = ((sbn.postTime.takeIf { it > 0L } ?: nowMs) / 1000L).toInt()
-        cacheReplyActionIfAvailable(sbn.key, pkg, sender.ifBlank { finalTitle }, notification)
+        val revision = replyRevision.incrementAndGet()
+        val previous = synchronized(replyableLock) {
+            if (rawTitle.isNotBlank()) cacheReplyActionIfAvailable(sbn.key, pkg, "$finalTitle · $appLabel", notification)
+            val prev = activeKeyMap[sbn.key]
+            if (prev != null && prev.fingerprint == contentFingerprint && nowMs - prev.timestampMs < 3_000L) return
+            pending[sbn.key] = revision
+            activeKeyMap.remove(sbn.key)
+        }
+        previous?.let { app.bleManager.dismissPhoneNotification(it.watchId, it.msgType) }
         app.bleManager.forwardPhoneNotification(
             packageName = pkg,
             title = finalTitle,
@@ -115,20 +118,28 @@ class WatchNotificationListenerService : NotificationListenerService() {
             text = body,
             timestampSec = postSec,
             onSent = { watchId, msgType ->
-                if (activeKeyMap.size > 256) {
-                    activeKeyMap.clear()
+                val current = synchronized(replyableLock) {
+                    if (pending[sbn.key] != revision) false else {
+                        pending.remove(sbn.key)
+                        activeKeyMap[sbn.key] = ForwardedEntry(watchId, msgType, contentFingerprint, nowMs)
+                        true
+                    }
                 }
-                activeKeyMap[sbn.key] = ForwardedEntry(watchId, msgType, contentFingerprint, nowMs)
+                if (!current) {
+                    app.bleManager.dismissPhoneNotification(watchId, msgType)
+                }
             }
         )
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        replyableLock.let { synchronized(it) { replyableNotifications.removeAll { r -> r.key == sbn.key } } }
-        val entry = activeKeyMap.remove(sbn.key) ?: return
+        val entry = synchronized(replyableLock) {
+            pending.remove(sbn.key)
+            replyableNotifications.removeAll { it.key == sbn.key }
+            activeKeyMap.remove(sbn.key)
+        } ?: return
         val app = applicationContext as? BeyondGlanceApp ?: return
-        if (!app.hubStore.state.value.notificationBridgeEnabled) return
         app.bleManager.dismissPhoneNotification(entry.watchId, entry.msgType)
     }
 
@@ -166,14 +177,11 @@ class WatchNotificationListenerService : NotificationListenerService() {
         val actions = notification.actions ?: return
         for (action in actions) {
             val inputs = action.remoteInputs ?: continue
-            val ri = inputs.firstOrNull() ?: continue
+            val ri = inputs.firstOrNull { it.allowFreeFormInput } ?: continue
             val pi = action.actionIntent ?: continue
             synchronized(replyableLock) {
                 replyableNotifications.removeAll { it.key == key }
-                replyableNotifications.add(0, ReplyableNotification(key, pkg, sender, pi, ri))
-                while (replyableNotifications.size > 10) {
-                    replyableNotifications.removeAt(replyableNotifications.lastIndex)
-                }
+                replyableNotifications.add(0, ReplyableNotification(key, pkg, sender, pi, ri, replyRevision.incrementAndGet()))
             }
             return
         }
@@ -320,29 +328,38 @@ class WatchNotificationListenerService : NotificationListenerService() {
             val packageName: String,
             val sender: String,
             val pendingIntent: PendingIntent,
-            val remoteInput: RemoteInput
+            val remoteInput: RemoteInput,
+            val revision: Long
         )
 
         private val replyableLock = Any()
-        private val replyableNotifications = ArrayList<ReplyableNotification>()
+        private val replyableNotifications = androidx.compose.runtime.mutableStateListOf<ReplyableNotification>()
+        private val replyRevision = java.util.concurrent.atomic.AtomicLong()
 
-        fun replyableCount(): Int = synchronized(replyableLock) { replyableNotifications.size }
+        fun replyableTargets(): List<ReplyTarget> = synchronized(replyableLock) {
+            replyableNotifications.map { ReplyTarget(it.key, it.revision, it.sender) }
+        }
 
-        fun sendQuickReply(context: Context, message: String, targetIndex: Int = 0): String? {
-            if (message.isBlank()) return null
+        fun sendQuickReply(context: Context, message: String, selected: ReplyTarget): String? {
+            val state = (context.applicationContext as? BeyondGlanceApp)?.hubStore?.state?.value ?: return null
+            if (!state.notificationBridgeEnabled || message.isBlank() || message !in state.quickReplies) return null
             val target = synchronized(replyableLock) {
-                replyableNotifications.getOrNull(targetIndex) ?: replyableNotifications.firstOrNull()
+                replyableNotifications.firstOrNull { it.key == selected.key && it.revision == selected.revision }
             } ?: return null
 
+            if (!state.isAppNotificationEnabled(target.packageName)) return null
             val results = Bundle().apply {
                 putCharSequence(target.remoteInput.resultKey, message)
             }
             val fillIntent = Intent()
             RemoteInput.addResultsToIntent(arrayOf(target.remoteInput), fillIntent, results)
-            return runCatching {
-                target.pendingIntent.send(context, 0, fillIntent)
-                target.sender
-            }.getOrNull()
+            return synchronized(replyableLock) {
+                if (replyableNotifications.none { it.key == target.key && it.revision == target.revision }) return@synchronized null
+                runCatching {
+                    target.pendingIntent.send(context, 0, fillIntent)
+                    target.sender
+                }.getOrNull()
+            }
         }
 
         val DEFAULT_ALLOWED_PACKAGES: Set<String>

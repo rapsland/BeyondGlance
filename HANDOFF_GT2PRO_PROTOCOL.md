@@ -1,6 +1,8 @@
 # Handoff & Protokoll-Dokumentation: Huawei Watch GT 2 Pro (`BeyondGlance Watch`)
 
-Stand: **2026-12-06** | Companion-Version: **`1.7.16`** (`android-companion/version.properties`)
+Stand: **2026-12-25** | Companion-Version: **`1.19.3`** (`android-companion/version.properties`)
+
+> Für aktuelle Erkenntnisse zu P2P.DATA, `0x2A/0x03`, Install-Fehler `103` und Signing siehe auch [docs/GT2PRO_LESSONS_LEARNED.md](docs/GT2PRO_LESSONS_LEARNED.md).
 
 ---
 

@@ -43,9 +43,12 @@ internal fun TrainingTab(
     onSelectWorkout: (WorkoutSummaryRecord) -> Unit
 ) {
     val dtFmt = remember { SimpleDateFormat("dd.MM.yyyy · HH:mm", Locale.GERMANY) }
-    val totalMin = hub.workouts.sumOf { it.durationSec } / 60
-    val totalKm = hub.workouts.sumOf { it.distanceMeters } / 1000.0
-    val totalKcal = hub.workouts.sumOf { it.caloriesKcal }
+    val workouts = hub.workouts.filter { it.deviceAddress.isBlank() || it.deviceAddress == hub.lastWatchAddress }
+    val recordedWorkouts = workouts.filter { it.source == "0x17" }
+    val detectedActivities = workouts.filterNot { it.source == "0x17" }
+    val totalMin = recordedWorkouts.sumOf { it.durationSec } / 60
+    val totalKm = recordedWorkouts.sumOf { it.distanceMeters } / 1000.0
+    val totalKcal = recordedWorkouts.sumOf { it.caloriesKcal }
 
     val strings = LocalStrings.current
     Column(
@@ -62,13 +65,13 @@ internal fun TrainingTab(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(strings.workoutOverviewTitle, color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                 Text(
-                    "${hub.workouts.size} ${strings.recordsLabel} · $totalMin min",
+                    "${recordedWorkouts.size} aufgezeichnet · ${detectedActivities.size} erkannt",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFF9FAFB)
                 )
                 Text(
-                    "${String.format(Locale.GERMANY, "%.2f", totalKm)} km · $totalKcal kcal",
+                    "${String.format(Locale.GERMANY, "%.2f", totalKm)} km · $totalMin min · $totalKcal kcal",
                     fontSize = 13.sp,
                     color = Color(0xFFD1D5DB)
                 )
@@ -82,7 +85,7 @@ internal fun TrainingTab(
             }
         }
 
-        if (hub.workouts.isEmpty()) {
+        if (workouts.isEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(strings.noWorkoutsTitle, fontWeight = FontWeight.SemiBold, color = Color(0xFFF9FAFB))
@@ -94,7 +97,7 @@ internal fun TrainingTab(
                 }
             }
         } else {
-            hub.workouts.forEach { w ->
+            workouts.forEach { w ->
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -133,7 +136,7 @@ internal fun TrainingTab(
                                 }
                                 if (w.caloriesKcal > 0) add("${w.caloriesKcal} kcal")
                                 if (w.hrMax > 0) add("Puls ${w.hrMin}–${w.hrMax}")
-                                add(w.source)
+                                add(if (w.source == "0x17") "Aufgezeichnet" else "Erkannt · ${w.source}")
                             }
                             Text(metrics.joinToString(" · "), fontSize = 12.sp, color = Color(0xFFD1D5DB))
                         }

@@ -124,7 +124,8 @@ data class WorkoutSummaryRecord(
     val steps: Int = 0,
     val hrMin: Int = 0,
     val hrMax: Int = 0,
-    val source: String = "0x17"
+    val source: String = "0x17",
+    val deviceAddress: String = ""
 ) {
     fun formattedDuration(): String {
         if (durationSec <= 0) return "--"
@@ -213,6 +214,10 @@ data class SleepSegmentSnapshot(
 
 @Serializable
 data class HealthSummarySnapshot(
+    val deviceAddress: String = "",
+    val nightStart: Long = 0L,
+    val nightEnd: Long = 0L,
+    val syncedAt: Map<String, Long> = emptyMap(),
     val steps: Int = 0,
     val caloriesKcal: Int = 0,
     val distanceMeters: Int = 0,
@@ -244,6 +249,12 @@ data class HealthSummarySnapshot(
     val updatedAtMs: Long = 0L
 ) {
     val hasValue: Boolean get() = updatedAtMs > 0L
+
+    fun today(metric: String, value: Int): Int? {
+        val time = syncedAt[metric] ?: return null
+        val date = java.time.Instant.ofEpochMilli(time).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        return value.takeIf { date == java.time.LocalDate.now() }
+    }
 
     fun formattedSleep(): String {
         if (sleepMinutes <= 0) return "--"

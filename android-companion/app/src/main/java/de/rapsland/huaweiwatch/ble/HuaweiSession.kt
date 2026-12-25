@@ -36,6 +36,7 @@ import de.rapsland.huaweiwatch.protocol.WatchWorkouts
 import de.rapsland.huaweiwatch.protocol.hexToBytesOrNull
 import de.rapsland.huaweiwatch.protocol.toHexCompact
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,7 +44,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -55,6 +59,7 @@ class HuaweiSession(
     private val maxWriteLength: () -> Int,
     private val log: (LogKind, String) -> Unit
 ) {
+    data class WeatherPushResult(val currentSent: Boolean, val forecastSent: Boolean, val gpsSent: Boolean? = null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private data class Waiter(
@@ -82,6 +87,7 @@ class HuaweiSession(
 
     @Volatile var link: LinkInfo? = null; private set
     @Volatile var isPaired: Boolean = false; private set
+    @Volatile var connectionEpoch: Long = 0L; private set
     @Volatile var watchUdid: String? = null; private set
     @Volatile var isLitePairing: Boolean = false; private set
     @Volatile var pairingMethod: PairingMethod = PairingMethod.AUTOMATIC
@@ -94,6 +100,8 @@ class HuaweiSession(
     @Volatile private var lastPressureHpa: Double = 1013.25
     @Volatile private var lastWeatherReqMs: Long = 0L
     private val weatherMutex = Mutex()
+    private val filePullMutex = Mutex()
+    private val requestMutex = Mutex()
 
     data class HistoricalHealthResult(
         val daily: List<WatchHealth.DailyHealthSummary>,
@@ -101,17 +109,9 @@ class HuaweiSession(
         val samples: List<WatchHealth.SamplePoint> = emptyList()
     )
 
-    private class FilePullState(
-        val fileId: Int,
-        val expectedSize: Int,
-        val unitSize: Int,
-        val maxApply: Int,
-        val noEncrypt: Boolean,
-        @Volatile var unitStartOffset: Int = 0,
-        @Volatile var unitExpectedLen: Int = 0,
-        val out: ByteArrayOutputStream = ByteArrayOutputStream(),
-        val deferred: CompletableDeferred<ByteArray> = CompletableDeferred()
-    )
+    private class FilePullState(val fileId: Int) {
+        val chunks = Channel<WatchCommonFileTransfer.FileChunkPacket>(16)
+    }
 
     var onPairingStage: ((PairingStage) -> Unit)? = null
     var onPairingMethodDetected: ((PairingMethod) -> Unit)? = null
@@ -136,8 +136,9 @@ class HuaweiSession(
     }
 
     fun reset() {
+        connectionEpoch++
         finishUpload(HuaweiProtocolException("Verbindung getrennt"))
-        filePullState?.deferred?.cancel()
+        filePullState?.chunks?.cancel()
         filePullState = null
         p2pWaiters.values.forEach { it.completeExceptionally(HuaweiProtocolException("Verbindung getrennt")) }
         p2pWaiters.clear()
@@ -217,29 +218,7 @@ class HuaweiSession(
             val chunk = WatchCommonFileTransfer.parseChunkDataPayload(packet.body)
             val pull = filePullState
             if (chunk != null && pull != null && chunk.fileId == pull.fileId) {
-                pull.out.write(chunk.payload)
-                val totalNow = pull.out.size()
-                if (chunk.psn == 0) {
-                    log(LogKind.INFO, "TruSleep 0x2C/0x05 chunk off=${chunk.offset} len=${chunk.payload.size} total=$totalNow/${pull.expectedSize}")
-                }
-                if (pull.expectedSize > 0 && totalNow >= pull.expectedSize) {
-                    filePullState = null
-                    pull.deferred.complete(pull.out.toByteArray())
-                } else if (pull.unitExpectedLen > 0 && totalNow - pull.unitStartOffset >= pull.unitExpectedLen) {
-                    val nextOffset = totalNow
-                    val stepSize = pull.unitSize.coerceIn(128, pull.maxApply.coerceAtLeast(128))
-                    val nextLen = minOf(stepSize, pull.expectedSize - nextOffset).coerceAtLeast(1)
-                    pull.unitStartOffset = nextOffset
-                    pull.unitExpectedLen = nextLen
-                    scope.launch {
-                        sendFireAndForget(
-                            WatchCommonFileTransfer.SERVICE_ID,
-                            WatchCommonFileTransfer.CMD_REQUEST_CHUNK,
-                            WatchCommonFileTransfer.requestChunkTlv(pull.fileId, nextOffset, nextLen),
-                            encrypted = true
-                        )
-                    }
-                }
+                pull.chunks.trySend(chunk)
             }
             return
         }
@@ -328,10 +307,7 @@ class HuaweiSession(
                 log(LogKind.INFO, "🎵 Musik 0x25/0x%02X RX: ${tlv.describe()}".format(packet.commandId))
             }
             packet.serviceId == WatchCommonFileTransfer.SERVICE_ID && packet.commandId == WatchCommonFileTransfer.CMD_DEVICE_STATUS -> {
-                filePullState?.let { pull ->
-                    filePullState = null
-                    pull.deferred.complete(pull.out.toByteArray())
-                }
+                log(LogKind.INFO, "TruSleep: Gerätestatus empfangen; aktiver Dateiabruf bleibt bis zur vollständigen Länge offen")
             }
             packet.serviceId == WatchWeather.SERVICE_ID &&
                 packet.commandId == WatchWeather.CMD_WATCH_PRESSURE_REQ &&
@@ -438,9 +414,11 @@ class HuaweiSession(
 
     suspend fun sendFireAndForget(serviceId: Int, commandId: Int, tlv: HuaweiTLV, encrypted: Boolean = true) {
         runCatching {
+            currentCoroutineContext().ensureActive()
             val frames = buildFrames(serviceId, commandId, tlv, encrypted, sliced = false)
             for (frame in frames) writeFrame(frame)
         }.onFailure { err ->
+            if (err is CancellationException) throw err
             log(LogKind.ERROR, "Senden fehlgeschlagen: ${err.message}")
         }
     }
@@ -454,7 +432,7 @@ class HuaweiSession(
         sliced: Boolean = false,
         timeoutMs: Long = 10_000L,
         quiet: Boolean = false
-    ): HuaweiPacket {
+    ): HuaweiPacket = requestMutex.withLock {
         val frames = buildFrames(serviceId, commandId, tlv, encrypted, sliced)
         if (!quiet) {
             val total = frames.sumOf { it.size }
@@ -464,13 +442,15 @@ class HuaweiSession(
         waiters.add(waiter)
         try {
             for (frame in frames) writeFrame(frame)
-            return withTimeout(timeoutMs) { waiter.deferred.await() }
+            return withTimeoutOrNull(timeoutMs) { waiter.deferred.await() }
+                ?: throw HuaweiProtocolException("Zeitüberschreitung: $label")
         } finally {
             waiters.remove(waiter)
         }
     }
 
     suspend fun pair(watchKey: String, watchMac: String) {
+        connectionEpoch++
         isPaired = false
         sessionKey = null
         liteCounter = null
@@ -1055,7 +1035,7 @@ class HuaweiSession(
     }
 
     suspend fun syncTime(): Boolean {
-        val resp = runCatching {
+        val resp = runCatchingCancellable {
             request(
                 WatchTimeSync.SERVICE_ID,
                 WatchTimeSync.COMMAND_ID,
@@ -1193,11 +1173,11 @@ class HuaweiSession(
         hourly: List<WatchWeather.HourlyForecastItem> = emptyList(),
         latitude: Double? = null,
         longitude: Double? = null
-    ): Boolean = weatherMutex.withLock {
+    ): WeatherPushResult = weatherMutex.withLock {
         lastPressureHpa = current.pressureHpa
 
         // 0. WeatherStart (0x0F/0x09 = 0x03) at the start of every weather sync (matches Gadgetbridge HuaweiWeatherManager)
-        val startResp = runCatching {
+        val startResp = runCatchingCancellable {
             request(
                 WatchWeather.SERVICE_ID,
                 0x09,
@@ -1210,7 +1190,7 @@ class HuaweiSession(
         log(LogKind.INFO, "Wetter 0x0F/0x09=${startResp?.resultCode}")
 
         // 1. Push temperature unit (0x0F/0x05) before capability query, matching Huawei Health & Gadgetbridge
-        val unitResp = runCatching {
+        val unitResp = runCatchingCancellable {
             request(
                 WatchWeather.SERVICE_ID,
                 WatchWeather.CMD_UNIT_REQ,
@@ -1223,7 +1203,7 @@ class HuaweiSession(
         log(LogKind.INFO, "Wetter 0x0F/0x05=${unitResp?.resultCode}")
 
         // 2. Negotiate supported weather fields with the watch (oem.a -> 0x0F/0x02, oem.d -> 0x0F/0x06, oel.b -> 0x0F/0x0A)
-        val c2Resp = runCatching {
+        val c2Resp = runCatchingCancellable {
             request(
                 WatchWeather.SERVICE_ID,
                 WatchWeather.CMD_WATCH_TEMP_FLAG,
@@ -1236,7 +1216,7 @@ class HuaweiSession(
         log(LogKind.INFO, "Wetter 0x0F/0x02 RX: ${c2Resp?.tlv?.describe()}")
         val baseByte = c2Resp?.tlv?.value(0x01)?.firstOrNull()?.toInt()?.and(0xFF)
 
-        val c6Resp = runCatching {
+        val c6Resp = runCatchingCancellable {
             request(
                 WatchWeather.SERVICE_ID,
                 WatchWeather.CMD_WATCH_FORECAST_REQ,
@@ -1249,7 +1229,7 @@ class HuaweiSession(
         log(LogKind.INFO, "Wetter 0x0F/0x06 RX: ${c6Resp?.tlv?.describe()}")
         val expandBytes = c6Resp?.tlv?.value(0x01)
 
-        val c10Resp = runCatching {
+        val c10Resp = runCatchingCancellable {
             request(
                 WatchWeather.SERVICE_ID,
                 WatchWeather.CMD_ALTITUDE_REQ,
@@ -1267,7 +1247,7 @@ class HuaweiSession(
         // 3. Push current weather (0x0F/0x01) with negotiated constraint tags (0x85 low/high container)
         val curTlv = WatchWeather.buildCurrentWeatherTlv(current, constraint)
         log(LogKind.INFO, "Wetter 0x0F/0x01 TX: ${curTlv.serialize().toHexCompact()}")
-        val curResp = runCatching {
+        val curResp = runCatchingCancellable {
             request(
                 WatchWeather.SERVICE_ID,
                 WatchWeather.CMD_CURRENT,
@@ -1278,7 +1258,9 @@ class HuaweiSession(
             )
         }.getOrNull()
         log(LogKind.INFO, "Wetter 0x0F/0x01 RX: code=${curResp?.resultCode} tlv=${curResp?.tlv?.describe()}")
-        if (curResp == null) return false
+        if (curResp == null) return WeatherPushResult(false, false)
+        var gpsSent: Boolean? = null
+        val currentSent = curResp.resultCode == HuaweiPacket.RESULT_SUCCESS
 
         // 3a. Send current GPS & time (0x18/0x07) right between 0x0F/0x01 and 0x0F/0x08
         // (matches Gadgetbridge SendGpsAndTimeToDeviceRequest & Huawei Health live trace)
@@ -1288,7 +1270,7 @@ class HuaweiSession(
                 latitude = latitude,
                 longitude = longitude
             )
-            val gpsResp = runCatching {
+            val gpsResp = runCatchingCancellable {
                 request(
                     WatchWeather.LOCATION_SERVICE_ID,
                     WatchWeather.CMD_CURRENT_GPS,
@@ -1298,23 +1280,31 @@ class HuaweiSession(
                     quiet = true
                 )
             }.getOrNull()
+            gpsSent = gpsResp?.resultCode == HuaweiPacket.RESULT_SUCCESS
             log(LogKind.INFO, "Wetter 0x18/0x07 RX: code=${gpsResp?.resultCode} tlv=${gpsResp?.tlv?.describe()}")
         }
 
         // 3b. Push future weather forecast (0x0F/0x08): 24h + 8 days (today + 7 days),
         // exact observationTime + 86400*i stride, sunrise/sunset clamped to UTC day bounds, moonPhase 1..8
+        var forecastSent = false
         if (forecast.isNotEmpty() || hourly.isNotEmpty()) {
             val todayUtcStartSec = (current.observationTimeSec.toLong() / 86_400L) * 86_400L
+            val tz = java.util.TimeZone.getDefault()
             val gbForecast = forecast.take(8).mapIndexed { idx, day ->
                 val dayStart = todayUtcStartSec + idx * 86_400L
                 val dayEnd = dayStart + 86_400L
-                val validSr = if (day.sunriseSec.toLong() in (dayStart + 1)..dayEnd) day.sunriseSec else 0
-                val validSs = if (day.sunsetSec.toLong() in (dayStart + 1)..dayEnd) day.sunsetSec else 0
+                val srOffsetSec = tz.getOffset(day.sunriseSec.toLong() * 1000L) / 1000
+                val ssOffsetSec = tz.getOffset(day.sunsetSec.toLong() * 1000L) / 1000
+                val validSr = if (day.sunriseSec.toLong() in (dayStart + 1)..dayEnd) day.sunriseSec + srOffsetSec else 0
+                val validSs = if (day.sunsetSec.toLong() in (dayStart + 1)..dayEnd) day.sunsetSec + ssOffsetSec else 0
                 day.copy(
                     timestampSec = current.observationTimeSec + idx * 86_400,
                     sunriseSec = validSr,
                     sunsetSec = validSs
                 )
+            }
+            gbForecast.firstOrNull()?.let { d0 ->
+                log(LogKind.INFO, "Wetter 0x0F/0x08 Tag0: sr=${d0.sunriseSec} ss=${d0.sunsetSec} (local offset=${tz.getOffset(d0.timestampSec.toLong() * 1000L) / 1000}s)")
             }
             val forecastTlv = WatchWeather.buildForecastTlv(
                 days = gbForecast,
@@ -1324,7 +1314,7 @@ class HuaweiSession(
                 includeMoonPhase = constraint.moonPhaseSupport
             )
             if (forecastTlv.items.isNotEmpty()) {
-                val resp = runCatching {
+                val resp = runCatchingCancellable {
                     request(
                         WatchWeather.SERVICE_ID,
                         WatchWeather.CMD_FORECAST,
@@ -1335,15 +1325,16 @@ class HuaweiSession(
                     )
                 }.getOrNull()
                 log(LogKind.INFO, "Wetter 0x0F/0x08 RX: code=${resp?.resultCode}")
+                forecastSent = resp?.resultCode == HuaweiPacket.RESULT_SUCCESS
             }
         }
 
         // Huawei Health (oeq.a) sends 0x0F/0x01 + 0x0F/0x08 only on success; 0x0F/0x0C is only for server errors (oeq.d).
-        curResp.resultCode == null || curResp.resultCode == HuaweiPacket.RESULT_SUCCESS
+        WeatherPushResult(currentSent, forecastSent, gpsSent)
     }
 
     suspend fun fetchTodayHealth(): WatchHealth.WatchHealthSnapshot? {
-        val resp = runCatching {
+        val resp = runCatchingCancellable {
             request(
                 WatchHealth.SERVICE_ID,
                 WatchHealth.CMD_TODAY_TOTAL,
@@ -1354,7 +1345,10 @@ class HuaweiSession(
         }.getOrNull() ?: return null
         val tlv = resp.tlv ?: return null
         log(LogKind.INFO, "Health 0x07/0x03 RX: ${tlv.describe()}")
-        return WatchHealth.parseTodayTotals(tlv)
+        if (resp.resultCode != null && resp.resultCode != HuaweiPacket.RESULT_SUCCESS) return null
+        return WatchHealth.parseTodayTotals(tlv).takeIf {
+            it.reported.isNotEmpty() || it.heartRateBpm > 0 || it.sleepMinutes > 0
+        }
     }
 
     /**
@@ -1368,8 +1362,10 @@ class HuaweiSession(
         val endSec = (System.currentTimeMillis() / 1000L).toInt()
         val startSec = (endSec - days.coerceIn(1, 30) * 86_400).coerceAtLeast(1)
 
+        var samplesComplete = true
+        var statusesComplete = true
         val samples = mutableListOf<WatchHealth.SamplePoint>()
-        val sampleCountResp = runCatching {
+        val sampleCountResp = runCatchingCancellable {
             request(
                 WatchHealth.SERVICE_ID,
                 WatchHealth.CMD_SAMPLE_COUNT,
@@ -1382,7 +1378,7 @@ class HuaweiSession(
         log(LogKind.INFO, "Health 0x07/0x0A RX: count=$sampleCount tlv=${sampleCountResp?.tlv?.describe()}")
         val sampleStartIdx = (sampleCount - 128).coerceAtLeast(0)
         for (idx in sampleStartIdx until sampleCount) {
-            val frameResp = runCatching {
+            val frameResp = runCatchingCancellable {
                 request(
                     WatchHealth.SERVICE_ID,
                     WatchHealth.CMD_SAMPLE_FRAME,
@@ -1394,11 +1390,16 @@ class HuaweiSession(
             if (idx == sampleStartIdx || idx == sampleCount - 1) {
                 log(LogKind.INFO, "Health 0x07/0x0B #$idx RX: ${frameResp?.tlv?.describe()?.take(200)}")
             }
-            frameResp?.tlv?.let { samples.addAll(WatchHealth.parseSampleFrame(it)) }
+            val frame = frameResp?.tlv
+            if (frame == null || (frameResp.resultCode != null && frameResp.resultCode != HuaweiPacket.RESULT_SUCCESS)) {
+                samplesComplete = false
+                break
+            }
+            samples.addAll(WatchHealth.parseSampleFrame(frame))
         }
 
         val statuses = mutableListOf<WatchHealth.StatusSegment>()
-        val statusCountResp = runCatching {
+        val statusCountResp = runCatchingCancellable {
             request(
                 WatchHealth.SERVICE_ID,
                 WatchHealth.CMD_STATUS_COUNT,
@@ -1411,7 +1412,7 @@ class HuaweiSession(
         log(LogKind.INFO, "Health 0x07/0x0C RX: count=$statusCount tlv=${statusCountResp?.tlv?.describe()}")
         val statusStartIdx = (statusCount - 128).coerceAtLeast(0)
         for (idx in statusStartIdx until statusCount) {
-            val frameResp = runCatching {
+            val frameResp = runCatchingCancellable {
                 request(
                     WatchHealth.SERVICE_ID,
                     WatchHealth.CMD_STATUS_FRAME,
@@ -1423,9 +1424,16 @@ class HuaweiSession(
             if (idx == statusStartIdx || idx == statusCount - 1) {
                 log(LogKind.INFO, "Health 0x07/0x0D #$idx RX: ${frameResp?.tlv?.describe()?.take(200)}")
             }
-            frameResp?.tlv?.let { statuses.addAll(WatchHealth.parseStatusFrame(it)) }
+            val frame = frameResp?.tlv
+            if (frame == null || (frameResp.resultCode != null && frameResp.resultCode != HuaweiPacket.RESULT_SUCCESS)) {
+                statusesComplete = false
+                break
+            }
+            statuses.addAll(WatchHealth.parseStatusFrame(frame))
         }
 
+        if (!samplesComplete) samples.clear()
+        if (!statusesComplete) statuses.clear()
         log(LogKind.INFO, "Health parsed: samples=${samples.size} (types=${samples.map { it.type }.distinct()}), statuses=${statuses.size} (types=${statuses.map { it.type }.distinct()})")
         return HistoricalHealthResult(
             daily = WatchHealth.aggregateHistory(samples, statuses),
@@ -1591,7 +1599,7 @@ class HuaweiSession(
     suspend fun fetchStressHistory(days: Int = 7): List<WatchStress.StressReading> {
         val endSec = (System.currentTimeMillis() / 1000L).toInt()
         val startSec = (endSec - days.coerceIn(1, 30) * 86_400).coerceAtLeast(1)
-        val countResp = runCatching {
+        val countResp = runCatchingCancellable {
             request(
                 WatchStress.SERVICE_ID,
                 WatchStress.CMD_FRAME_LIST,
@@ -1599,14 +1607,15 @@ class HuaweiSession(
                 label = "Stress-Verlauf (Index)",
                 timeoutMs = 5_000L
             )
-        }.getOrNull() ?: return emptyList()
-        val tlv = countResp.tlv ?: return emptyList()
-        log(LogKind.INFO, "Stress 0x20/0x01 RX: ${tlv.describe().take(200)}")
-        val (count, explicitIndices) = WatchStress.parseFrameIndices(tlv)
+        }.getOrNull()
+        if (!isPaired) return emptyList()
+        val tlv = countResp?.tlv
+        if (tlv != null) log(LogKind.INFO, "Stress 0x20/0x01 RX: ${tlv.describe().take(200)}")
+        val (count, explicitIndices) = tlv?.let(WatchStress::parseFrameIndices) ?: (0 to emptyList())
         val indices = if (explicitIndices.isNotEmpty()) explicitIndices.take(32) else (0 until count.coerceAtMost(32)).toList()
         val out = mutableListOf<WatchStress.StressReading>()
         for (idx in indices) {
-            val detail = runCatching {
+            val detail = runCatchingCancellable {
                 request(
                     WatchStress.SERVICE_ID,
                     WatchStress.CMD_FRAME_DETAIL,
@@ -1620,7 +1629,7 @@ class HuaweiSession(
             }
             out.addAll(WatchStress.parseFrameDetail(detail))
         }
-        if (out.isEmpty()) {
+        if (out.isEmpty() && isPaired) {
             val rriBin = pullPeriodRriBin(days = days)
             if (rriBin.isNotEmpty()) {
                 val rriReadings = WatchStress.parsePeriodRriBin(rriBin)
@@ -1634,7 +1643,7 @@ class HuaweiSession(
     suspend fun fetchWorkouts(days: Int = 14): List<WatchWorkouts.ParsedWorkout> {
         val endSec = (System.currentTimeMillis() / 1000L).toInt()
         val startSec = (endSec - days.coerceIn(1, 60) * 86_400).coerceAtLeast(1)
-        val listResp = runCatching {
+        val listResp = runCatchingCancellable {
             request(
                 WatchWorkouts.SERVICE_ID,
                 WatchWorkouts.CMD_RECORD_LIST,
@@ -1645,8 +1654,9 @@ class HuaweiSession(
         }.getOrNull() ?: return emptyList()
         val ids = listResp.tlv?.let { WatchWorkouts.parseWorkoutRecordIds(it) }.orEmpty()
         val out = mutableListOf<WatchWorkouts.ParsedWorkout>()
-        for (id in ids.take(25)) {
-            val statTlv = runCatching {
+        for (id in ids.distinct()) {
+            if (!isPaired) break
+            val statTlv = runCatchingCancellable {
                 request(
                     WatchWorkouts.SERVICE_ID,
                     WatchWorkouts.CMD_RECORD_STATISTIC,
@@ -1655,8 +1665,10 @@ class HuaweiSession(
                     timeoutMs = 5_000L
                 )
             }.getOrNull()?.tlv ?: continue
-            WatchWorkouts.parseWorkoutStatistic(statTlv, id)?.let { out.add(it) }
+            WatchWorkouts.parseWorkoutStatistic(statTlv, id)?.takeIf { it.recordId == id && it.startTimeSec > 0 }?.let { out.add(it) }
         }
+        val missing = ids.distinct().size - out.size
+        if (missing > 0) log(LogKind.INFO, "$missing Trainingsdetails fehlen. Erneuter Abruf beim nächsten Sync.")
         return out.sortedByDescending { it.startTimeSec }
     }
 
@@ -1681,10 +1693,10 @@ class HuaweiSession(
             days = days
         )
 
-    private suspend fun pullCommonFile(fileName: String, fileType: Int, days: Int = 2): ByteArray {
+    private suspend fun pullCommonFile(fileName: String, fileType: Int, days: Int = 2): ByteArray = filePullMutex.withLock {
         val endSec = (System.currentTimeMillis() / 1000L).toInt()
         val startSec = (endSec - days.coerceIn(1, 7) * 86_400).coerceAtLeast(1)
-        return runCatching {
+        return runCatchingCancellable {
             val reqResp = request(
                 WatchCommonFileTransfer.SERVICE_ID,
                 WatchCommonFileTransfer.CMD_REQUEST_FILE,
@@ -1692,13 +1704,13 @@ class HuaweiSession(
                 label = "TruSleep-Datei anfordern ($fileName)",
                 timeoutMs = 4_000L
             )
-            val reqTlv = reqResp.tlv ?: return@runCatching ByteArray(0)
+            val reqTlv = reqResp.tlv ?: return@runCatchingCancellable ByteArray(0)
             log(LogKind.INFO, "TruSleep 0x2C/0x01 ($fileName) RX: ${reqTlv.describe()}")
             val errCode = reqTlv.intValue(0x7F)
-            if (errCode != null && errCode != HuaweiPacket.RESULT_SUCCESS) return@runCatching ByteArray(0)
-            val fileId = reqTlv.intValue(0x03) ?: reqTlv.intValue(0x01) ?: return@runCatching ByteArray(0)
+            if (errCode != null && errCode != HuaweiPacket.RESULT_SUCCESS) return@runCatchingCancellable ByteArray(0)
+            val fileId = reqTlv.intValue(0x03) ?: reqTlv.intValue(0x01) ?: return@runCatchingCancellable ByteArray(0)
             val fileSize = reqTlv.intValue(0x04) ?: 0
-            if (fileSize <= 0) return@runCatching ByteArray(0)
+            if (fileSize !in 1..16_777_216 || reqTlv.intValue(0x02)?.let { it != fileType } == true) return@runCatchingCancellable ByteArray(0)
 
             val consultResp = request(
                 WatchCommonFileTransfer.SERVICE_ID,
@@ -1709,44 +1721,63 @@ class HuaweiSession(
             )
             log(LogKind.INFO, "TruSleep 0x2C/0x03 ($fileName) RX: ${consultResp.tlv?.describe()}")
             val params = consultResp.tlv?.let { WatchCommonFileTransfer.parseFileConsultResponse(it) }
-                ?: return@runCatching ByteArray(0)
+                ?: return@runCatchingCancellable ByteArray(0)
 
-            val maxApply = params.maxApply.coerceAtLeast(params.unitSize.coerceAtLeast(128))
-            val stepSize = params.unitSize.coerceIn(128, maxApply)
-            val firstApply = minOf(stepSize, fileSize)
-            val pull = FilePullState(
-                fileId = fileId,
-                expectedSize = fileSize,
-                unitSize = params.unitSize.coerceAtLeast(32),
-                maxApply = maxApply,
-                noEncrypt = params.noEncrypt,
-                unitStartOffset = 0,
-                unitExpectedLen = firstApply
-            )
+            require(params.fileId == fileId && params.unitSize > 0 && params.maxApply > 0)
+            val step = minOf(params.unitSize, params.maxApply)
+            val pull = FilePullState(fileId)
+            val pulled = ByteArray(fileSize)
             filePullState = pull
             try {
-                sendFireAndForget(
-                    WatchCommonFileTransfer.SERVICE_ID,
-                    WatchCommonFileTransfer.CMD_REQUEST_CHUNK,
-                    WatchCommonFileTransfer.requestChunkTlv(fileId, 0, firstApply),
-                    encrypted = true
-                )
-                val pulled = withTimeout(15_000L) { pull.deferred.await() }
+                var offset = 0
+                while (offset < fileSize) {
+                    val length = minOf(step, fileSize - offset)
+                    var attempts = 0
+                    do {
+                        check(++attempts <= 3) { "Block fehlt bei $offset" }
+                        check(isPaired && filePullState === pull)
+                        sendFireAndForget(
+                            WatchCommonFileTransfer.SERVICE_ID,
+                            WatchCommonFileTransfer.CMD_REQUEST_CHUNK,
+                            WatchCommonFileTransfer.requestChunkTlv(fileId, offset, length)
+                        )
+                        val accepted = withTimeoutOrNull(3_000L) {
+                            var found = false
+                            while (!found) {
+                                val chunk = pull.chunks.receive()
+                                val start = chunk.offset
+                                val bytes = chunk.payload
+                                require(chunk.psn == 0 && start in 0 until fileSize && bytes.isNotEmpty())
+                                when {
+                                    start < offset -> require(start % step == 0 && bytes.size == step &&
+                                        bytes.indices.all { pulled[start + it] == bytes[it] }) {
+                                        "Widersprüchliche Wiederholung bei $start"
+                                    }
+                                    start > offset -> return@withTimeoutOrNull false
+                                    else -> {
+                                        require(bytes.size == length) { "Ungültige Blocklänge bei $offset" }
+                                        bytes.copyInto(pulled, offset)
+                                        found = true
+                                    }
+                                }
+                            }
+                            true
+                        }
+                    } while (accepted != true)
+                    offset += length
+                }
                 sendFireAndForget(
                     WatchCommonFileTransfer.SERVICE_ID,
                     WatchCommonFileTransfer.CMD_DEVICE_STATUS,
                     WatchCommonFileTransfer.transferCompleteTlv(fileId, 1),
                     encrypted = true
                 )
-                val hex = pulled.toHexCompact()
-                for ((chunkIdx, part) in hex.chunked(240).take(6).withIndex()) {
-                    log(LogKind.INFO, "TruSleep $fileName [${pulled.size}B #$chunkIdx]: $part")
-                }
                 pulled
             } finally {
                 if (filePullState === pull) filePullState = null
             }
         }.onFailure { err ->
+            if (err is CancellationException) throw err
             log(LogKind.INFO, "TruSleep $fileName Abruf: ${err.message}")
         }.getOrDefault(ByteArray(0))
     }
@@ -1846,4 +1877,12 @@ class HuaweiSession(
     suspend fun uploadMusicFile(data: ByteArray, fileName: String, progress: (Double) -> Unit) {
         uploadFile(data, fileName, FileUpload.FileType.MUSIC, progress = progress)
     }
+}
+
+internal suspend fun <T> runCatchingCancellable(block: suspend () -> T): Result<T> = try {
+    Result.success(block())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (error: Throwable) {
+    Result.failure(error)
 }

@@ -57,7 +57,10 @@ class HubStore(context: Context) {
             marstek = marstek,
             weather = weather,
             health = health,
-            workouts = workouts,
+            workouts = workouts.map { record ->
+                if (record.deviceAddress.isBlank()) record.copy(deviceAddress = prefs.getString(KEY_LAST_WATCH_ADDR, "").orEmpty())
+                else record
+            },
             alarms = alarms,
             contacts = contacts,
             quickReplies = quickReplies,
@@ -157,8 +160,13 @@ class HubStore(context: Context) {
     }
 
     fun updateWorkouts(records: List<WorkoutSummaryRecord>) {
-        prefs.edit().putString(KEY_WORKOUTS, json.encodeToString(records)).apply()
-        _state.value = _state.value.copy(workouts = records)
+        val merged = (_state.value.workouts + records)
+            .filter { it.startTimeSec > 0 && it.durationSec > 0 }
+            .associateBy { listOf(it.deviceAddress, it.source, it.recordId, it.startTimeSec) }
+            .values
+            .sortedByDescending { it.startTimeSec }
+        prefs.edit().putString(KEY_WORKOUTS, json.encodeToString(merged)).apply()
+        _state.value = _state.value.copy(workouts = merged)
     }
 
     fun updateAlarms(items: List<WatchAlarmItem>) {
@@ -360,9 +368,9 @@ class HubStore(context: Context) {
         val cur = _state.value
         val editor = prefs.edit()
 
-        // Snapshot normal settings before entering Power Saver from level 0
-        if (cur.powerSaverLevel == 0 && target > 0) {
-            val backup = PowerSaverBackup(
+        if (target == cur.powerSaverLevel) return
+        val backupForBase = if (cur.powerSaverLevel == 0) {
+            PowerSaverBackup(
                 coreSleepEnabled = cur.coreSleepEnabled,
                 continuousHrEnabled = cur.continuousHrEnabled,
                 spo2AutoEnabled = cur.spo2AutoEnabled,
@@ -375,41 +383,39 @@ class HubStore(context: Context) {
                 libreSyncIntervalMinutes = cur.libreSyncIntervalMinutes,
                 marstekSyncIntervalMinutes = cur.marstekSyncIntervalMinutes
             )
-            editor.putString(KEY_POWER_SAVER_BACKUP, json.encodeToString(backup))
+        } else {
+            prefs.getString(KEY_POWER_SAVER_BACKUP, null)?.let {
+                runCatching { json.decodeFromString<PowerSaverBackup>(it) }.getOrNull()
+            }
         }
+        if (target == 0) editor.remove(KEY_POWER_SAVER_BACKUP)
+        else if (cur.powerSaverLevel == 0 && backupForBase != null) {
+            editor.putString(KEY_POWER_SAVER_BACKUP, json.encodeToString(backupForBase))
+        }
+        val base = backupForBase?.let { backup -> cur.copy(
+            coreSleepEnabled = backup.coreSleepEnabled,
+            continuousHrEnabled = backup.continuousHrEnabled,
+            spo2AutoEnabled = backup.spo2AutoEnabled,
+            stressAutoEnabled = backup.stressAutoEnabled,
+            raiseToWakeEnabled = backup.raiseToWakeEnabled,
+            sedentaryReminderEnabled = backup.sedentaryReminderEnabled,
+            btLostRemindEnabled = backup.btLostRemindEnabled,
+            weatherEnabled = backup.weatherEnabled,
+            notificationBridgeEnabled = backup.notificationBridgeEnabled,
+            libreSyncIntervalMinutes = backup.libreSyncIntervalMinutes,
+            marstekSyncIntervalMinutes = backup.marstekSyncIntervalMinutes
+        ) } ?: cur
 
         val updated = when (target) {
-            0 -> {
-                val backup = prefs.getString(KEY_POWER_SAVER_BACKUP, null)?.let {
-                    runCatching { json.decodeFromString<PowerSaverBackup>(it) }.getOrNull()
-                }
-                if (backup != null) {
-                    cur.copy(
-                        powerSaverLevel = 0,
-                        coreSleepEnabled = backup.coreSleepEnabled,
-                        continuousHrEnabled = backup.continuousHrEnabled,
-                        spo2AutoEnabled = backup.spo2AutoEnabled,
-                        stressAutoEnabled = backup.stressAutoEnabled,
-                        raiseToWakeEnabled = backup.raiseToWakeEnabled,
-                        sedentaryReminderEnabled = backup.sedentaryReminderEnabled,
-                        btLostRemindEnabled = backup.btLostRemindEnabled,
-                        weatherEnabled = backup.weatherEnabled,
-                        notificationBridgeEnabled = backup.notificationBridgeEnabled,
-                        libreSyncIntervalMinutes = backup.libreSyncIntervalMinutes,
-                        marstekSyncIntervalMinutes = backup.marstekSyncIntervalMinutes
-                    )
-                } else {
-                    cur.copy(powerSaverLevel = 0)
-                }
-            }
-            1 -> cur.copy(
+            0 -> base.copy(powerSaverLevel = 0)
+            1 -> base.copy(
                 powerSaverLevel = 1,
                 spo2AutoEnabled = false,
                 stressAutoEnabled = false,
                 sedentaryReminderEnabled = false,
                 btLostRemindEnabled = false
             )
-            2 -> cur.copy(
+            2 -> base.copy(
                 powerSaverLevel = 2,
                 coreSleepEnabled = false,
                 spo2AutoEnabled = false,
@@ -421,7 +427,7 @@ class HubStore(context: Context) {
                 libreSyncIntervalMinutes = 0,
                 marstekSyncIntervalMinutes = 0
             )
-            else -> cur.copy(
+            else -> base.copy(
                 powerSaverLevel = 3,
                 coreSleepEnabled = false,
                 continuousHrEnabled = false,
@@ -527,6 +533,7 @@ class HubStore(context: Context) {
         }
         updateHealth(
             HealthSummarySnapshot(
+                syncedAt = listOf("steps", "distance", "calories", "sleep", "pulse", "spo2", "stress").associateWith { nowMs },
                 steps = 8420,
                 caloriesKcal = 395,
                 distanceMeters = 6120,

@@ -300,6 +300,8 @@ class HuaweiExtendedProtocolTest {
     @Test
     fun periodRriBinParsesVersion3StressRecords() {
         val buf = ByteArray(48 + 66)
+        // Header payload length = one 66-byte v3 record (big-endian).
+        buf[7] = 66
         // Version = 3 at bytes 10..11 (big-endian)
         buf[10] = 0x00
         buf[11] = 0x03

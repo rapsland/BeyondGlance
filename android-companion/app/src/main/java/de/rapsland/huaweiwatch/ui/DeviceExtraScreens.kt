@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -586,7 +587,9 @@ internal fun QuickRepliesScreen(
 ) {
     val context = LocalContext.current
     var newReply by remember { mutableStateOf("") }
-    val replyable = WatchNotificationListenerService.replyableCount()
+    var pendingQuickReply by remember { mutableStateOf<Pair<String, WatchNotificationListenerService.ReplyTarget>?>(null) }
+    val targets = WatchNotificationListenerService.replyableTargets()
+    var selected by remember { mutableStateOf<WatchNotificationListenerService.ReplyTarget?>(null) }
 
     Column(
         modifier = Modifier
@@ -599,10 +602,13 @@ internal fun QuickRepliesScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Schnellantwort-Vorlagen", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                 Text(
-                    "Aktive antwortbare Benachrichtigungen im Cache: $replyable (für 1-Tap-Antworten oder P2P-Trigger {\"t\":\"reply\",\"idx\":0})",
-                    fontSize = 12.sp,
+                    if (targets.isEmpty()) "Keine Nachricht zum Antworten" else "Empfänger auswählen",
                     color = Color(0xFF9CA3AF)
                 )
+                targets.forEach { target ->
+                    FilterChip(selected = selected == target, onClick = { selected = target },
+                        label = { Text(target.sender) })
+                }
                 hub.quickReplies.forEachIndexed { idx, reply ->
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -612,13 +618,9 @@ internal fun QuickRepliesScreen(
                         Text("${idx + 1}. $reply", modifier = Modifier.weight(1f), color = Color(0xFFF9FAFB))
                         OutlinedButton(
                             onClick = {
-                                val sender = bleManager.testQuickReply(reply)
-                                Toast.makeText(
-                                    context,
-                                    if (sender != null) "Antwort an $sender gesendet" else "Keine antwortbare Nachricht im Cache",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                                selected?.let { pendingQuickReply = reply to it }
+                            },
+                            enabled = selected in targets && hub.notificationBridgeEnabled
                         ) {
                             Text("Senden", fontSize = 11.sp)
                         }
@@ -659,6 +661,23 @@ internal fun QuickRepliesScreen(
                 }
             }
         }
+    }
+    pendingQuickReply?.let { (reply, target) ->
+        AlertDialog(
+            onDismissRequest = { pendingQuickReply = null },
+            title = { Text("Antwort senden?") },
+            text = { Text("An ${target.sender} senden?\n\n$reply") },
+            confirmButton = {
+                Button(onClick = {
+                    val sender = bleManager.sendQuickReply(reply, target)
+                    Toast.makeText(context, if (sender != null) "Antwort an $sender gesendet" else "Nachricht nicht mehr verfügbar", Toast.LENGTH_SHORT).show()
+                    pendingQuickReply = null
+                }) { Text("Senden") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingQuickReply = null }) { Text("Abbrechen") }
+            }
+        )
     }
 }
 

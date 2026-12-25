@@ -437,6 +437,7 @@ object WatchHealth {
     )
 
     data class WatchHealthSnapshot(
+        val reported: Set<Int> = emptySet(),
         val steps: Int = 0,
         val caloriesKcal: Int = 0,
         val distanceMeters: Int = 0,
@@ -540,7 +541,7 @@ object WatchHealth {
                     value = (value shl 8) or (bytes[offset + k].toInt() and 0xFF)
                 }
                 offset += byteLen
-                if (value > 0) {
+                if (value > 0 || sampleType in SAMPLE_STEPS..SAMPLE_DISTANCE) {
                     result.add(
                         SamplePoint(
                             timestampSec = baseTimestampSec,
@@ -845,6 +846,7 @@ object WatchHealth {
         var deepSleep = 0
         var hrBpm = 0
         var hrTs = 0L
+        val reported = mutableSetOf<Int>()
 
         fun walk(node: HuaweiTLV) {
             val motionType = node.intValue(0x04)
@@ -852,6 +854,9 @@ object WatchHealth {
             val motionCal = node.intValue(0x06)
             val dist = node.intValue(0x07)
             val sleep = node.intValue(0x08)
+            if (steps != null && steps >= 0) reported.add(SAMPLE_STEPS)
+            if (motionCal != null && motionCal >= 0) reported.add(SAMPLE_CALORIES)
+            if (dist != null && dist >= 0) reported.add(SAMPLE_DISTANCE)
             val hasMotionFields = motionType != null || steps != null || motionCal != null || dist != null || sleep != null
 
             if (hasMotionFields) {
@@ -871,6 +876,7 @@ object WatchHealth {
                 when (item.tag) {
                     0x02 -> {
                         node.intValue(0x02)?.let { v ->
+                            if (v >= 0) reported.add(SAMPLE_CALORIES)
                             if (v > totalCalRaw) totalCalRaw = v
                         }
                     }
@@ -902,6 +908,7 @@ object WatchHealth {
         val caloriesKcal = if (chosenCalories >= 10_000) chosenCalories / 1000 else chosenCalories
 
         return WatchHealthSnapshot(
+            reported = reported,
             steps = totalSteps,
             caloriesKcal = caloriesKcal,
             distanceMeters = totalDistance,

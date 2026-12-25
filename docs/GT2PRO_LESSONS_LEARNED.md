@@ -4,14 +4,14 @@
 
 ---
 
-## 1. Environment & Current Verified State (2026-12-20)
+## 1. Environment & Current Verified State (2026-12-25)
 
 | Component | Identifier / Path | Verified Version | Notes |
 |---|---|---|---|
 | **Watch** | `HUAWEI WATCH GT 2-58F` (`Latona-B19V`) | Firmware `11.2.17.6` | LiteOS 2.0, WearEngine Service `v303`, API 3, `454×454`, Type `38` (Lite Wearable) |
 | **Test Phone** | Xiaomi `2311DRK48G` | ADB serial `IFD6XCNBGE9LIRTS` | No root (`ro.debuggable=0`). Ignore `015d3c267d0c220a` (Nexus 7). |
-| **Android Companion** | `de.rapsland.huaweiwatch` (`android-companion/`) | **`v1.16.2`** (`version.properties`) | Paired directly over BT Classic SPP (no Huawei Health required). |
-| **Marstek Watch App** | `de.rapsland.beyondglance.marstek` (`watch-app-marstek/`) | **`v1.3.3`** (code `1000303`) | Bundled at `android-companion/app/src/main/assets/Marstek.bin` (`166,075 B`). **32 chars** (>30-char LiteOS buffer!). |
+| **Android Companion** | `de.rapsland.huaweiwatch` (`android-companion/`) | **`v1.19.3`** (`version.properties`) | Paired directly over BT Classic SPP (no Huawei Health required). |
+| **Marstek Watch App** | `de.rapsland.beyondglance.marstek` (`watch-app-marstek/`) | **`v1.3.6`** | Bundled at `android-companion/app/src/main/assets/Marstek.bin`. **32 chars** (>30-char LiteOS buffer!). |
 | **Libre Watch App** | `de.rapsland.beyondglance.libre` (`watch-app-libre/`) | **`v1.0.1`** (code `1000001`) | Bundled at `android-companion/app/src/main/assets/Libre.bin` (`159,595 B`). **30 chars** (exact fit for LiteOS buffer). |
 | **Legacy Watch App** | `watch-app/` | DO NOT MODIFY | Legacy combined app; keep untouched unless explicitly asked. |
 | **Signing Profiles** | `signing/profiles/*.p7b` | Valid until **`2027-01-02`** | Huawei debug `.cer` and `.p7b` expire after **14 days**. |
