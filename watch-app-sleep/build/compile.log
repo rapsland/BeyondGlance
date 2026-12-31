@@ -1,0 +1,20 @@
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-sleep\build\src\main\js\default\pages\main\main.css:5:5
+ Value `flex-start` is the default value of the `justify-content` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-sleep\build\src\main\js\default\pages\main\main.css:14:5
+ Value `flex-start` is the default value of the `justify-content` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-sleep\build\src\main\js\default\pages\main\main.css:154:5
+ Value `row` is the default value of the `flex-direction` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-sleep\build\src\main\js\default\pages\main\main.css:178:5
+ Value `row` is the default value of the `flex-direction` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-sleep\build\src\main\js\default\pages\main\main.css:197:5
+ Value `row` is the default value of the `flex-direction` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-sleep\build\src\main\js\default\pages\main\main.css:240:5
+ Value `row` is the default value of the `flex-direction` attribute (the value can be removed). [39m 
+
+[34m COMPILE RESULT:SUCCESS {"NOTE":6} [39m
+

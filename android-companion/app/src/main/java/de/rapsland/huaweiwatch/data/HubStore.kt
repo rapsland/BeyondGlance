@@ -30,6 +30,9 @@ class HubStore(context: Context) {
         val marstek = prefs.getString(KEY_MARSTEK, null)?.let {
             runCatching { json.decodeFromString<MarstekSnapshot>(it) }.getOrNull()
         } ?: MarstekSnapshot()
+        val marketOverview = prefs.getString(KEY_MARKET_OVERVIEW, null)?.let {
+            runCatching { json.decodeFromString<MarketOverviewSnapshot>(it) }.getOrNull()
+        } ?: MarketOverviewSnapshot()
         val weather = prefs.getString(KEY_WEATHER, null)?.let {
             runCatching { json.decodeFromString<WeatherSnapshot>(it) }.getOrNull()
         } ?: WeatherSnapshot()
@@ -52,9 +55,39 @@ class HubStore(context: Context) {
             runCatching { json.decodeFromString<Map<String, Boolean>>(it) }.getOrNull()
         } ?: emptyMap()
         val seenPkgs = prefs.getStringSet(KEY_SEEN_NOTIFY_PKGS, null)?.toSet() ?: emptySet()
+        val migrated10Am = prefs.getBoolean(KEY_SLEEP_DEFAULT_10AM_MIGRATED, false)
+        val hasExplicitSleepMode = prefs.contains(KEY_SLEEP_SYNC_MODE)
+        val initialSleepMode: Int
+        val initialSleepHour: Int
+        val initialSleepMinute: Int
+        val initialSleepLastPushed: String
+        if (!migrated10Am && !hasExplicitSleepMode) {
+            initialSleepMode = 1
+            initialSleepHour = 10
+            initialSleepMinute = 0
+            initialSleepLastPushed = ""
+            prefs.edit()
+                .putInt(KEY_SLEEP_SYNC_MODE, 1)
+                .putInt(KEY_SLEEP_SYNC_HOUR, 10)
+                .putInt(KEY_SLEEP_SYNC_MINUTE, 0)
+                .remove(KEY_SLEEP_LAST_PUSHED_DATE)
+                .putBoolean(KEY_SLEEP_DEFAULT_10AM_MIGRATED, true)
+                .apply()
+        } else {
+            if (!migrated10Am) {
+                prefs.edit().putBoolean(KEY_SLEEP_DEFAULT_10AM_MIGRATED, true).apply()
+            }
+            initialSleepMode = prefs.getInt(KEY_SLEEP_SYNC_MODE, 1).coerceIn(0, 2)
+            initialSleepHour = prefs.getInt(KEY_SLEEP_SYNC_HOUR, 10).coerceIn(0, 23)
+            initialSleepMinute = prefs.getInt(KEY_SLEEP_SYNC_MINUTE, 0).coerceIn(0, 59)
+            initialSleepLastPushed = prefs.getString(KEY_SLEEP_LAST_PUSHED_DATE, "").orEmpty()
+        }
         return HubState(
             libre = libre,
             marstek = marstek,
+            marketOverview = marketOverview,
+            marketOverviewEnabled = prefs.getBoolean(KEY_MARKET_OVERVIEW_ENABLED, true),
+            marketLastPushedSlot = prefs.getString(KEY_MARKET_LAST_PUSHED_SLOT, "").orEmpty(),
             weather = weather,
             health = health,
             workouts = workouts.map { record ->
@@ -96,8 +129,13 @@ class HubStore(context: Context) {
             connectedNotificationEnabled = prefs.getBoolean(KEY_CONNECTED_NOTIFICATION, true),
             libreAppEnabled = prefs.getBoolean(KEY_LIBRE_APP_ENABLED, true),
             marstekAppEnabled = prefs.getBoolean(KEY_MARSTEK_APP_ENABLED, true),
+            sleepAppEnabled = prefs.getBoolean(KEY_SLEEP_APP_ENABLED, true),
             libreSyncIntervalMinutes = prefs.getInt(KEY_LIBRE_SYNC_MIN, 20).coerceAtLeast(0),
-            marstekSyncIntervalMinutes = prefs.getInt(KEY_MARSTEK_SYNC_MIN, 30).coerceAtLeast(0),
+            marstekSyncIntervalMinutes = prefs.getInt(KEY_MARSTEK_SYNC_MIN, 60).coerceAtLeast(0),
+            sleepSyncMode = initialSleepMode,
+            sleepSyncHour = initialSleepHour,
+            sleepSyncMinute = initialSleepMinute,
+            sleepLastPushedDateIso = initialSleepLastPushed,
             lastWatchAddress = prefs.getString(KEY_LAST_WATCH_ADDR, "").orEmpty(),
             lastWatchName = prefs.getString(KEY_LAST_WATCH_NAME, "").orEmpty(),
             powerSaverLevel = prefs.getInt(KEY_POWER_SAVER_LEVEL, 0).coerceIn(0, 3),
@@ -113,6 +151,22 @@ class HubStore(context: Context) {
     fun updateMarstek(snapshot: MarstekSnapshot) {
         prefs.edit().putString(KEY_MARSTEK, json.encodeToString(snapshot)).apply()
         _state.value = _state.value.copy(marstek = snapshot)
+    }
+
+    fun updateMarketOverview(snapshot: MarketOverviewSnapshot) {
+        prefs.edit().putString(KEY_MARKET_OVERVIEW, json.encodeToString(snapshot)).apply()
+        _state.value = _state.value.copy(marketOverview = snapshot)
+    }
+
+    fun setMarketOverviewEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_MARKET_OVERVIEW_ENABLED, enabled).apply()
+        _state.value = _state.value.copy(marketOverviewEnabled = enabled)
+    }
+
+    fun recordMarketWatchPush(slotIso: String) {
+        if (slotIso.isBlank()) return
+        prefs.edit().putString(KEY_MARKET_LAST_PUSHED_SLOT, slotIso).apply()
+        _state.value = _state.value.copy(marketLastPushedSlot = slotIso)
     }
 
     fun updateWeather(snapshot: WeatherSnapshot) {
@@ -560,6 +614,21 @@ class HubStore(context: Context) {
                     StressPointSnapshot(todaySec - 7200, 39),
                     StressPointSnapshot(todaySec - 3600, 36)
                 ),
+                truSleepStateBytes = 128,
+                nightStart = todaySec - 7 * 3600L - 15 * 60L,
+                nightEnd = todaySec - 30 * 60L,
+                sleepSegments = listOf(
+                    SleepSegmentSnapshot(todaySec - 26100, todaySec - 24300, 3),
+                    SleepSegmentSnapshot(todaySec - 24300, todaySec - 20700, 4),
+                    SleepSegmentSnapshot(todaySec - 20700, todaySec - 18300, 3),
+                    SleepSegmentSnapshot(todaySec - 18300, todaySec - 16500, 2),
+                    SleepSegmentSnapshot(todaySec - 16500, todaySec - 14100, 4),
+                    SleepSegmentSnapshot(todaySec - 14100, todaySec - 11700, 3),
+                    SleepSegmentSnapshot(todaySec - 11700, todaySec - 10800, 1),
+                    SleepSegmentSnapshot(todaySec - 10800, todaySec - 8400, 3),
+                    SleepSegmentSnapshot(todaySec - 8400, todaySec - 5400, 2),
+                    SleepSegmentSnapshot(todaySec - 5400, todaySec - 1800, 3)
+                ),
                 historyDays = demoDays,
                 updatedAtMs = nowMs
             )
@@ -656,6 +725,146 @@ class HubStore(context: Context) {
         }
     }
 
+    fun setSleepAppEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SLEEP_APP_ENABLED, enabled).apply()
+        _state.value = _state.value.copy(sleepAppEnabled = enabled)
+    }
+
+    fun setSleepSyncMode(mode: Int) {
+        val clamped = mode.coerceIn(0, 2)
+        prefs.edit()
+            .putInt(KEY_SLEEP_SYNC_MODE, clamped)
+            .remove(KEY_SLEEP_LAST_PUSHED_DATE)
+            .apply()
+        _state.value = _state.value.copy(sleepSyncMode = clamped, sleepLastPushedDateIso = "")
+    }
+
+    fun setSleepSyncTime(hour: Int, minute: Int) {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        prefs.edit()
+            .putInt(KEY_SLEEP_SYNC_HOUR, h)
+            .putInt(KEY_SLEEP_SYNC_MINUTE, m)
+            .remove(KEY_SLEEP_LAST_PUSHED_DATE)
+            .apply()
+        _state.value = _state.value.copy(sleepSyncHour = h, sleepSyncMinute = m, sleepLastPushedDateIso = "")
+    }
+
+    fun recordSleepWatchPush(dateIso: String) {
+        prefs.edit().putString(KEY_SLEEP_LAST_PUSHED_DATE, dateIso).apply()
+        _state.value = _state.value.copy(sleepLastPushedDateIso = dateIso)
+    }
+
+    /**
+     * Builds an ultra-compact (~240 bytes) JSON payload for `de.rapsland.beyondglance.sleep`
+     * containing sleep score, phase durations, 16-slot night hypnogram, and last 7 days bars.
+     */
+    fun buildSleepWatchPayloadJson(nowMs: Long = System.currentTimeMillis()): JSONObject {
+        val h = _state.value.health
+        val zone = java.time.ZoneId.systemDefault()
+        val today = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        val todayIso = today.toString()
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.GERMANY)
+        val timeText = timeFmt.format(Date(nowMs))
+
+        // Resolve sleep window from valid stage segments so all 16 hypnogram bars align edge-to-edge
+        val segs = h.sleepSegments.filter { it.stage in 1..4 && it.endTimeSec > it.startTimeSec }.sortedBy { it.startTimeSec }
+        val startSec = when {
+            segs.isNotEmpty() -> segs.first().startTimeSec
+            h.nightStart > 0L -> h.nightStart
+            else -> 0L
+        }
+        val endSec = when {
+            segs.isNotEmpty() && segs.last().endTimeSec > startSec -> segs.last().endTimeSec
+            h.nightEnd > startSec -> h.nightEnd
+            else -> 0L
+        }
+
+        val s0 = if (startSec > 0L) timeFmt.format(Date(startSec * 1000L)) else "--:--"
+        val s2 = if (endSec > 0L) timeFmt.format(Date(endSec * 1000L)) else "--:--"
+        val s1 = if (startSec > 0L && endSec > startSec) {
+            timeFmt.format(Date(((startSec + endSec) / 2L) * 1000L))
+        } else ""
+
+        // Downsample night hypnogram into 16 chronological slots ('1'=Wach, '2'=REM, '3'=Leicht, '4'=Tief, '0'=none)
+        val segChars = CharArray(16) { '0' }
+        if (segs.isNotEmpty() && startSec > 0L && endSec > startSec) {
+            val totalSpan = (endSec - startSec).toDouble()
+            for (slot in 0 until 16) {
+                val slotStart = startSec + (totalSpan * slot / 16.0).toLong()
+                val slotEnd = startSec + (totalSpan * (slot + 1) / 16.0).toLong()
+                val slotMid = (slotStart + slotEnd) / 2L
+                var bestStage = 0
+                var bestOverlap = 0L
+                for (seg in segs) {
+                    val ovStart = maxOf(slotStart, seg.startTimeSec)
+                    val ovEnd = minOf(slotEnd, seg.endTimeSec)
+                    val ov = ovEnd - ovStart
+                    if (ov > bestOverlap) {
+                        bestOverlap = ov
+                        bestStage = seg.stage
+                    } else if (bestOverlap == 0L && slotMid in seg.startTimeSec..seg.endTimeSec) {
+                        bestStage = seg.stage
+                    }
+                }
+                if (bestStage == 0) {
+                    // Nearest segment fallback so minor recording gaps never create blank dots
+                    bestStage = segs.minByOrNull { kotlin.math.abs(((it.startTimeSec + it.endTimeSec) / 2L) - slotMid) }?.stage ?: 0
+                }
+                if (bestStage in 1..4) {
+                    segChars[slot] = ('0'.code + bestStage).toChar()
+                }
+            }
+        }
+
+        // Build 7-day history (oldest -> today)
+        val byDate = h.historyDays.associateBy { it.dateIso }
+        val w7Mins = JSONArray()
+        val w7Scores = JSONArray()
+        val w7Labels = JSONArray()
+        val weekdayLabels = arrayOf("", "Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+        for (offset in 6 downTo 0) {
+            val d = today.minusDays(offset.toLong())
+            val iso = d.toString()
+            val rec = byDate[iso]
+            val mins = if (offset == 0 && h.sleepMinutes > 0) h.sleepMinutes else (rec?.totalSleepMinutes ?: 0)
+            val sc = if (offset == 0 && h.sleepScore > 0) h.sleepScore else (rec?.sleepScore ?: 0)
+            w7Mins.put(mins.coerceAtLeast(0))
+            w7Scores.put(sc.coerceIn(0, 100))
+            w7Labels.put(weekdayLabels.getOrElse(d.dayOfWeek.value) { "-" })
+        }
+
+        // Light sleep: if TruSleep stores shallowSleepMinutes as total non-deep (including REM), keep accurate non-REM light
+        val deepM = h.deepSleepMinutes.coerceAtLeast(0)
+        val remM = h.remSleepMinutes.coerceAtLeast(0)
+        val totalM = h.sleepMinutes.coerceAtLeast(0)
+        val lightM = if (h.shallowSleepMinutes > 0 && deepM + h.shallowSleepMinutes + remM > totalM + 10 && h.shallowSleepMinutes >= remM) {
+            (h.shallowSleepMinutes - remM).coerceAtLeast(0)
+        } else {
+            h.shallowSleepMinutes.coerceAtLeast(0)
+        }
+        val awakeM = h.awakeSleepMinutes.coerceAtLeast(0)
+
+        return JSONObject().apply {
+            put("t", "sl")
+            put("d", todayIso)
+            put("sc", h.sleepScore.coerceIn(0, 100))
+            put("tot", totalM)
+            put("dp", deepM)
+            put("lt", lightM)
+            put("rm", remM)
+            put("aw", awakeM)
+            put("s0", s0)
+            put("s1", s1)
+            put("s2", s2)
+            put("seg", String(segChars))
+            put("w7", w7Mins)
+            put("w7s", w7Scores)
+            put("w7l", w7Labels)
+            put("tm", timeText)
+        }
+    }
+
     fun buildMirrorSummaryText(nowMs: Long = System.currentTimeMillis()): Pair<String, String> {
         val current = _state.value
         val l = current.libre
@@ -687,6 +896,9 @@ class HubStore(context: Context) {
     companion object {
         private const val KEY_LIBRE = "libre_snapshot_json"
         private const val KEY_MARSTEK = "marstek_snapshot_json"
+        private const val KEY_MARKET_OVERVIEW = "market_overview_snapshot_json"
+        private const val KEY_MARKET_OVERVIEW_ENABLED = "market_overview_enabled"
+        private const val KEY_MARKET_LAST_PUSHED_SLOT = "market_last_pushed_slot"
         private const val KEY_WEATHER = "weather_snapshot_json"
         private const val KEY_HEALTH = "health_snapshot_json"
         private const val KEY_LAST_PUSH = "last_watch_push_ms"
@@ -725,8 +937,14 @@ class HubStore(context: Context) {
         private const val KEY_CONNECTED_NOTIFICATION = "connected_notification_enabled"
         private const val KEY_LIBRE_APP_ENABLED = "libre_app_enabled"
         private const val KEY_MARSTEK_APP_ENABLED = "marstek_app_enabled"
+        private const val KEY_SLEEP_APP_ENABLED = "sleep_app_enabled"
         private const val KEY_LIBRE_SYNC_MIN = "libre_sync_interval_min"
         private const val KEY_MARSTEK_SYNC_MIN = "marstek_sync_interval_min"
+        private const val KEY_SLEEP_SYNC_MODE = "sleep_sync_mode"
+        private const val KEY_SLEEP_SYNC_HOUR = "sleep_sync_hour"
+        private const val KEY_SLEEP_SYNC_MINUTE = "sleep_sync_minute"
+        private const val KEY_SLEEP_LAST_PUSHED_DATE = "sleep_last_pushed_date"
+        private const val KEY_SLEEP_DEFAULT_10AM_MIGRATED = "sleep_default_10am_migrated"
         private const val KEY_LAST_WATCH_ADDR = "last_watch_addr"
         private const val KEY_LAST_WATCH_NAME = "last_watch_name"
         private const val KEY_POWER_SAVER_LEVEL = "power_saver_level"

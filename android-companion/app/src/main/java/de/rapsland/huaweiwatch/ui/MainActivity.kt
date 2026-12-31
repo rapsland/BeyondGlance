@@ -162,6 +162,7 @@ enum class Screen(val title: String) {
     WORKOUT_DETAIL("Trainingsdetails"),
     LIBRE("Glukose (Libre)"),
     MARSTEK("Energie (Marstek)"),
+    MARKET("Börsenübersicht"),
     NOTIFICATIONS("Benachrichtigungen"),
     HEALTH_MONITORING("Gesundheitsüberwachung"),
     WEATHER("Wetterbericht"),
@@ -333,6 +334,7 @@ private fun BeyondGlanceWatchRoot(app: BeyondGlanceApp) {
                     }
                     Screen.LIBRE -> LibreDetailScreen(hubState, app.bleManager)
                     Screen.MARSTEK -> MarstekDetailScreen(hubState, app.bleManager)
+                    Screen.MARKET -> MarketDetailScreen(hubState, bleState, app.bleManager)
                     Screen.NOTIFICATIONS -> NotificationsScreen(hubState, bleState, app.hubStore, app.bleManager)
                     Screen.HEALTH_MONITORING -> HealthMonitoringScreen(hubState, bleState, app.hubStore, app.bleManager)
                     Screen.WEATHER -> WeatherSettingsScreen(hubState, app.hubStore, app.bleManager)

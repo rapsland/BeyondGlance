@@ -151,6 +151,20 @@ def render_themed_icon(size: int, primary: tuple[float, float, float, float], se
                 if d_drop <= 0.14 + (aa / size):
                     cov = max(0.0, min(1.0, (0.14 - d_drop) * size / aa + 0.5))
                     px = _blend(px, secondary, cov)
+            elif style == "sleep":
+                # Crescent moon motif (outer circle minus offset inner circle)
+                d_moon = math.hypot(nx + 0.02, ny)
+                d_cut = math.hypot(nx - 0.075, ny + 0.045)
+                if d_moon <= 0.175 + (aa / size) and d_cut >= 0.135 - (aa / size):
+                    cov_out = max(0.0, min(1.0, (0.175 - d_moon) * size / aa + 0.5))
+                    cov_in = max(0.0, min(1.0, (d_cut - 0.135) * size / aa + 0.5))
+                    px = _blend(px, secondary, cov_out * cov_in)
+            elif style == "market":
+                # Three ascending market bars motif
+                if (-0.17 <= nx <= -0.09 and -0.02 <= ny <= 0.16) or \
+                   (-0.04 <= nx <= 0.04 and -0.09 <= ny <= 0.16) or \
+                   (0.09 <= nx <= 0.17 and -0.17 <= ny <= 0.16):
+                    px = _blend(px, secondary, 0.96)
             else:
                 if abs(nx) <= 0.18 and abs(ny) <= 0.11:
                     px = _blend(px, secondary, 0.95)
@@ -185,6 +199,20 @@ def main() -> None:
         for name, sz in (("icon.png", 114), ("icon_small.png", 41)):
             p = marstek_media / name
             write_png(p, sz, sz, render_themed_icon(sz, (251.0, 191.0, 36.0, 255.0), (52.0, 211.0, 153.0, 255.0), "marstek"))
+            print(f"Generated {p} ({sz}x{sz})")
+
+    sleep_media = ROOT / "watch-app-sleep" / "entry" / "src" / "main" / "resources" / "base" / "media"
+    if sleep_media.parent.parent.parent.is_dir():
+        for name, sz in (("icon.png", 114), ("icon_small.png", 41)):
+            p = sleep_media / name
+            write_png(p, sz, sz, render_themed_icon(sz, (129.0, 140.0, 248.0, 255.0), (56.0, 189.0, 248.0, 255.0), "sleep"))
+            print(f"Generated {p} ({sz}x{sz})")
+
+    market_media = ROOT / "watch-app-market" / "entry" / "src" / "main" / "resources" / "base" / "media"
+    if market_media.parent.parent.parent.is_dir():
+        for name, sz in (("icon.png", 114), ("icon_small.png", 41)):
+            p = market_media / name
+            write_png(p, sz, sz, render_themed_icon(sz, (52.0, 211.0, 153.0, 255.0), (56.0, 189.0, 248.0, 255.0), "market"))
             print(f"Generated {p} ({sz}x{sz})")
 
 

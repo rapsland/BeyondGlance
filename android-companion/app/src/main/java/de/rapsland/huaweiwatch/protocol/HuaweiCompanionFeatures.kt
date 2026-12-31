@@ -162,8 +162,8 @@ object WatchWeather {
             .array()
         return HuaweiTLV()
             .with(0x01, intToBigEndian32(timestampSec))
-            .with(0x02, lonBytes)
-            .with(0x03, latBytes)
+            .with(0x02, latBytes)
+            .with(0x03, lonBytes)
     }
 
     fun weatherUnitTlv(unit: Int = 0): HuaweiTLV =

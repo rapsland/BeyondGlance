@@ -1,0 +1,142 @@
+.screen {
+    width: 454px;
+    height: 454px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    background-color: #000000;
+}
+
+.page {
+    width: 454px;
+    height: 454px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    background-color: #000000;
+}
+
+/* GT 2 Pro LiteOS: 26px/30px/38px = full alphabet; 22px = digits/time only */
+.title-top {
+    width: 300px;
+    height: 38px;
+    margin-top: 22px;
+    font-size: 30px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.rows-box {
+    width: 368px;
+    height: 280px;
+    margin-top: 6px;
+    border-radius: 24px;
+    background-color: #111827;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+}
+
+.m-row {
+    width: 340px;
+    height: 66px;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.m-left {
+    width: 206px;
+    height: 66px;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+}
+
+.m-name {
+    width: 204px;
+    height: 34px;
+    font-size: 26px;
+    color: #F9FAFB;
+    text-align: left;
+}
+
+.m-time {
+    width: 204px;
+    height: 32px;
+    font-size: 26px;
+    color: #9CA3AF;
+    text-align: left;
+}
+
+.m-val {
+    width: 132px;
+    height: 38px;
+    font-size: 26px;
+    color: #D1D5DB;
+    text-align: right;
+}
+
+.sub-cur {
+    width: 320px;
+    height: 36px;
+    margin-top: 6px;
+    font-size: 26px;
+    color: #38BDF8;
+    text-align: center;
+}
+
+.hero-card {
+    width: 356px;
+    height: 206px;
+    margin-top: 12px;
+    border-radius: 26px;
+    background-color: #111827;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+}
+
+.hero-pct {
+    width: 336px;
+    height: 56px;
+    font-size: 38px;
+    color: #D1D5DB;
+    text-align: center;
+}
+
+.hero-stand {
+    width: 336px;
+    height: 38px;
+    margin-top: 10px;
+    font-size: 26px;
+    color: #E5E7EB;
+    text-align: center;
+}
+
+.hero-note {
+    width: 336px;
+    height: 34px;
+    margin-top: 6px;
+    font-size: 26px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.sync-pill {
+    width: 260px;
+    height: 44px;
+    margin-top: 12px;
+    border-radius: 22px;
+    background-color: #0F172A;
+    justify-content: center;
+    align-items: center;
+}
+
+.sync-text {
+    width: 244px;
+    height: 34px;
+    font-size: 26px;
+    color: #9CA3AF;
+    text-align: center;
+}

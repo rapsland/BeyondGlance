@@ -1,0 +1,106 @@
+<div class="screen" onswipe="onSwipe">
+    <!-- SCREEN 1: SLEEP SCORE & PHASE DURATIONS -->
+    <stack class="main-stack" if="{{view == 'main'}}">
+        <progress class="score-arc" type="arc" percent="{{scorePercent}}" style="color: {{scoreColor}};"></progress>
+
+        <text class="dots-ring" onclick="toggleView">Schlaf</text>
+
+        <text class="hero-val-ring" style="color: {{scoreColor}};">{{scoreText}} | {{totalText}}</text>
+
+        <div class="metric-box-ring">
+            <text class="metric-deep">{{deepLine}}</text>
+            <text class="metric-light">{{lightLine}}</text>
+            <text class="metric-rem">{{remLine}}</text>
+            <text class="metric-awake">{{awakeLine}}</text>
+        </div>
+
+        <div class="sync-pill-ring" onclick="requestSync">
+            <text class="sync-text-ring" style="color: {{syncColor}};">{{syncText}}</text>
+        </div>
+    </stack>
+
+    <!-- SCREEN 2: NIGHT HYPNOGRAM (NACHTVERLAUF) -->
+    <div class="page" if="{{view == 'night'}}">
+        <text class="dots" onclick="toggleView">Nachtverlauf</text>
+        <text class="detail-sub">{{nightSub}}</text>
+
+        <div class="chart-box-night">
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n0h}}; background-color: {{n0c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n1h}}; background-color: {{n1c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n2h}}; background-color: {{n2c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n3h}}; background-color: {{n3c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n4h}}; background-color: {{n4c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n5h}}; background-color: {{n5c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n6h}}; background-color: {{n6c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n7h}}; background-color: {{n7c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n8h}}; background-color: {{n8c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n9h}}; background-color: {{n9c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n10h}}; background-color: {{n10c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n11h}}; background-color: {{n11c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n12h}}; background-color: {{n12c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n13h}}; background-color: {{n13c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n14h}}; background-color: {{n14c}};"></div></div>
+            <div class="nbar-col"><div class="nbar-fg" style="height: {{n15h}}; background-color: {{n15c}};"></div></div>
+        </div>
+
+        <div class="time-row">
+            <text class="time-lbl">{{sStart}}</text>
+            <text class="time-lbl">{{sMid}}</text>
+            <text class="time-lbl">{{sEnd}}</text>
+        </div>
+
+        <div class="legend-row">
+            <text class="leg-deep">Tief</text>
+            <text class="leg-light">Leicht</text>
+            <text class="leg-rem">REM</text>
+            <text class="leg-awake">Wach</text>
+        </div>
+    </div>
+
+    <!-- SCREEN 3: LAST 7 DAYS BAR CHART -->
+    <div class="page" if="{{view == 'week'}}">
+        <text class="dots" onclick="toggleView">7 Tage</text>
+        <text class="detail-sub">{{weekSub}}</text>
+
+        <div class="chart-box-week">
+            <div class="y-axis-lg">
+                <text class="y-lbl-sm">10h</text>
+                <text class="y-lbl-sm">5h</text>
+                <text class="y-lbl-sm">0h</text>
+            </div>
+            <div class="y-line-lg"></div>
+            <div class="wbar-wrap">
+                <div class="wbar-area"><div class="wbar-fg" style="height: {{w0h}}; background-color: {{w0c}};"></div></div>
+                <text class="w-lbl">{{w0l}}</text>
+            </div>
+            <div class="wbar-wrap">
+                <div class="wbar-area"><div class="wbar-fg" style="height: {{w1h}}; background-color: {{w1c}};"></div></div>
+                <text class="w-lbl">{{w1l}}</text>
+            </div>
+            <div class="wbar-wrap">
+                <div class="wbar-area"><div class="wbar-fg" style="height: {{w2h}}; background-color: {{w2c}};"></div></div>
+                <text class="w-lbl">{{w2l}}</text>
+            </div>
+            <div class="wbar-wrap">
+                <div class="wbar-area"><div class="wbar-fg" style="height: {{w3h}}; background-color: {{w3c}};"></div></div>
+                <text class="w-lbl">{{w3l}}</text>
+            </div>
+            <div class="wbar-wrap">
+                <div class="wbar-area"><div class="wbar-fg" style="height: {{w4h}}; background-color: {{w4c}};"></div></div>
+                <text class="w-lbl">{{w4l}}</text>
+            </div>
+            <div class="wbar-wrap">
+                <div class="wbar-area"><div class="wbar-fg" style="height: {{w5h}}; background-color: {{w5c}};"></div></div>
+                <text class="w-lbl">{{w5l}}</text>
+            </div>
+            <div class="wbar-wrap">
+                <div class="wbar-area"><div class="wbar-fg" style="height: {{w6h}}; background-color: {{w6c}};"></div></div>
+                <text class="w-lbl">{{w6l}}</text>
+            </div>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text" style="color: {{syncColor}};">{{syncText}}</text>
+        </div>
+    </div>
+</div>

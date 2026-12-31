@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bloodtype
 import androidx.compose.material.icons.filled.Bolt
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import de.rapsland.huaweiwatch.ble.BleUiState
 import de.rapsland.huaweiwatch.ble.HuaweiBleManager
 import de.rapsland.huaweiwatch.data.HubState
+import de.rapsland.huaweiwatch.data.MarketOverviewParser
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,7 +54,7 @@ internal fun HealthHomeTab(
     onOpen: (Screen) -> Unit
 ) {
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.GERMANY) }
-    val statusLine = if (ble.isPaired) "GT 2 Pro verbunden" else "Nicht verbunden"
+    val statusLine = if (ble.isPaired) tr("GT 2 Pro connected", "GT 2 Pro verbunden") else tr("Not connected", "Nicht verbunden")
     val syncFormat = remember { SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY) }
     fun syncTime(key: String) = hub.health.syncedAt[key]?.let { " · Sync ${syncFormat.format(Date(it))}" }.orEmpty()
 
@@ -78,12 +80,12 @@ internal fun HealthHomeTab(
 
         val hrSubtitle = buildString {
             if (hub.health.heartRateTimestampSec > 0L) {
-                append("Letzte Messung ${timeFmt.format(Date(hub.health.heartRateTimestampSec * 1000L))}")
+                append("${tr("Last reading", "Letzte Messung")} ${timeFmt.format(Date(hub.health.heartRateTimestampSec * 1000L))}")
             } else {
-                append("Aktuelle Messung & Tagesverlauf")
+                append(tr("Current reading & daily timeline", "Aktuelle Messung & Tagesverlauf"))
             }
             if (hub.health.restingHrBpm > 0) {
-                append(" · Ruhepuls ${hub.health.restingHrBpm} bpm")
+                append(" · ${tr("Resting HR", "Ruhepuls")} ${hub.health.restingHrBpm} bpm")
             }
         }
         MetricCard(
@@ -96,7 +98,7 @@ internal fun HealthHomeTab(
         )
 
         val sleepValue = if (hub.health.sleepScore > 0) {
-            "${hub.health.formattedSleep()} · Berechneter Score ${hub.health.sleepScore}"
+            "${hub.health.formattedSleep()} · ${tr("Calculated score", "Berechneter Score")} ${hub.health.sleepScore}"
         } else {
             hub.health.formattedSleep()
         }
@@ -104,8 +106,8 @@ internal fun HealthHomeTab(
             title = strings.sleepTitle + syncTime("sleep"),
             value = sleepValue,
             subtitle = if (hub.health.deepSleepMinutes > 0 || hub.health.shallowSleepMinutes > 0 || hub.health.awakeSleepMinutes > 0) {
-                val remPart = if (hub.health.remSleepMinutes > 0) " · REM geschätzt ${hub.health.remSleepMinutes}m" else ""
-                "Tief ${hub.health.deepSleepMinutes}m · Leicht ${hub.health.shallowSleepMinutes}m$remPart · Wach ${hub.health.awakeSleepMinutes}m"
+                val remPart = if (hub.health.remSleepMinutes > 0) " · ${tr("REM est.", "REM geschätzt")} ${hub.health.remSleepMinutes}m" else ""
+                "${tr("Deep", "Tief")} ${hub.health.deepSleepMinutes}m · ${tr("Light", "Leicht")} ${hub.health.shallowSleepMinutes}m$remPart · ${tr("Awake", "Wach")} ${hub.health.awakeSleepMinutes}m"
             } else {
                 strings.sleepTitle
             },
@@ -119,10 +121,10 @@ internal fun HealthHomeTab(
             if (hub.health.minSpo2Pct > 0) {
                 append("Min ${hub.health.minSpo2Pct}%")
             } else {
-                append("Blutsauerstoff")
+                append(tr("Blood oxygen", "Blutsauerstoff"))
             }
             if (hub.health.skinTempC > 20f) {
-                append(" · Haut ${String.format(Locale.GERMANY, "%.1f°C", hub.health.skinTempC)}")
+                append(" · ${tr("Skin", "Haut")} ${String.format(Locale.GERMANY, "%.1f°C", hub.health.skinTempC)}")
             }
         }
         MetricCard(
@@ -142,7 +144,7 @@ internal fun HealthHomeTab(
         val stressSub = if (hub.health.avgStressScore > 0) {
             "Ø ${hub.health.avgStressScore}"
         } else {
-            "Stressverlauf & Tagesdurchschnitt"
+            tr("Stress history & daily average", "Stressverlauf & Tagesdurchschnitt")
         }
         MetricCard(
             title = strings.stressTitle,
@@ -186,6 +188,33 @@ internal fun HealthHomeTab(
             accent = Color(0xFF38BDF8),
             icon = Icons.Default.Bolt,
             onClick = { onOpen(Screen.MARSTEK) }
+        )
+
+        val marketSnap = hub.marketOverview
+        val daxItem = marketSnap.items.firstOrNull { it.id == "dax" }
+        val nasdaqItem = marketSnap.items.firstOrNull { it.id == "nasdaq" }
+        val msciItem = marketSnap.items.firstOrNull { it.id == "msci_world" }
+        val marketValue = if (marketSnap.hasValue) {
+            listOfNotNull(
+                daxItem?.let { "DAX ${MarketOverviewParser.formatChangeBp(it.changeBp)}" },
+                nasdaqItem?.let { "NDX ${MarketOverviewParser.formatChangeBp(it.changeBp)}" }
+            ).joinToString(" · ").ifBlank { "Stand geladen" }
+        } else {
+            "-- %"
+        }
+        val marketSub = if (marketSnap.hasValue) {
+            val mw = msciItem?.let { "MSCI World ${MarketOverviewParser.formatChangeBp(it.changeBp)} · " }.orEmpty()
+            "${mw}Slot ${marketSnap.slot.ifBlank { "–" }}"
+        } else {
+            "Tippen für Börsenübersicht & Sync"
+        }
+        MetricCard(
+            title = "Börsenübersicht",
+            value = marketValue,
+            subtitle = marketSub,
+            accent = Color(0xFF34D399),
+            icon = Icons.AutoMirrored.Filled.ShowChart,
+            onClick = { onOpen(Screen.MARKET) }
         )
 
         MetricCard(
@@ -248,7 +277,7 @@ internal fun SleepDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Letzter Schlaf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    Text(tr("Last sleep", "Letzter Schlaf"), color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     Text(todayDateLabel, fontSize = 12.sp, color = Color(0xFF9CA3AF))
                 }
                 Text(
@@ -259,21 +288,21 @@ internal fun SleepDetailScreen(
                 )
                 if (hub.health.sleepScore > 0 || hub.health.breathingScore > 0 || hub.health.sleepEfficiencyPct > 0) {
                     val parts = buildList {
-                        if (hub.health.sleepScore > 0) add("Schlaf-Score (berechnet): ${hub.health.sleepScore}/100")
-                        if ("sleep" in hub.health.syncedAt && hub.health.breathingScore > 0) add("Atemqualität (geschätzt): ${hub.health.breathingScore}/100")
-                        if (hub.health.sleepEfficiencyPct > 0) add("Effizienz: ${hub.health.sleepEfficiencyPct}%")
+                        if (hub.health.sleepScore > 0) add("${tr("Sleep score (calc.)", "Schlaf-Score (berechnet)")}: ${hub.health.sleepScore}/100")
+                        if ("sleep" in hub.health.syncedAt && hub.health.breathingScore > 0) add("${tr("Breathing quality (est.)", "Atemqualität (geschätzt)")}: ${hub.health.breathingScore}/100")
+                        if (hub.health.sleepEfficiencyPct > 0) add("${tr("Efficiency", "Effizienz")}: ${hub.health.sleepEfficiencyPct}%")
                     }
                     Text(parts.joinToString(" · "), fontSize = 13.sp, color = Color(0xFFA7F3D0))
                 }
                 if (latestWithWindow != null) {
                     val startStr = timeFmt.format(Date(latestWithWindow.sleepStartSec * 1000L))
                     val endStr = timeFmt.format(Date(latestWithWindow.sleepEndSec * 1000L))
-                    Text("Nachtschlaf: $startStr – $endStr", fontSize = 13.sp, color = Color(0xFFD1D5DB))
+                    Text("${tr("Night sleep", "Nachtschlaf")}: $startStr – $endStr", fontSize = 13.sp, color = Color(0xFFD1D5DB))
                 }
                 if (hub.health.napMinutes > 0 || hub.health.naps.isNotEmpty()) {
                     val nightOnlyMin = (hub.health.sleepMinutes - hub.health.napMinutes).coerceAtLeast(0)
                     Text(
-                        "Gesamt inkl. Nickerchen: Nacht ${formatDurationHhMm(nightOnlyMin)} + Nap ${formatDurationHhMm(hub.health.napMinutes)}",
+                        "${tr("Total incl. naps: Night", "Gesamt inkl. Nickerchen: Nacht")} ${formatDurationHhMm(nightOnlyMin)} + Nap ${formatDurationHhMm(hub.health.napMinutes)}",
                         fontSize = 12.sp,
                         color = Color(0xFF38BDF8),
                         fontWeight = FontWeight.Medium
@@ -282,7 +311,7 @@ internal fun SleepDetailScreen(
                         val ns = timeFmt.format(Date(nap.startTimeSec * 1000L))
                         val ne = timeFmt.format(Date(nap.endTimeSec * 1000L))
                         Text(
-                            "• Nickerchen: $ns – $ne (${formatDurationHhMm(nap.durationMinutes)})",
+                            "• ${tr("Nap", "Nickerchen")}: $ns – $ne (${formatDurationHhMm(nap.durationMinutes)})",
                             fontSize = 12.sp,
                             color = Color(0xFF93C5FD)
                         )
@@ -297,10 +326,15 @@ internal fun SleepDetailScreen(
             }
         }
 
-        if ("sleep" in hub.health.syncedAt && hub.health.sleepSegments.isNotEmpty()) {
+        if (hub.health.sleepSegments.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Schlafphasen laut Uhr", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    val chartTitle = if (hub.health.isRemEstimated) {
+                        tr("Night timeline (phases · REM estimated)", "Nachtverlauf (Phasenverlauf · REM geschätzt)")
+                    } else {
+                        tr("Night timeline (from watch)", "Nachtverlauf laut Uhr")
+                    }
+                    Text(chartTitle, color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     SleepHypnogramChart(hub.health.sleepSegments)
                 }
             }
@@ -309,7 +343,7 @@ internal fun SleepDetailScreen(
         if (hub.health.sleepMinutes > 0) {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Phasen-Analyse & Zielbereiche", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    Text(tr("Phase analysis & target ranges", "Phasen-Analyse & Zielbereiche"), color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     SleepPhaseAnalysisList(
                         deep = hub.health.deepSleepMinutes,
                         light = hub.health.shallowSleepMinutes,
@@ -325,7 +359,7 @@ internal fun SleepDetailScreen(
             val selectedDay = orderedDays[safeIdx]
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("7-Tage-Schlafverlauf", color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
+                    Text(tr("7-day sleep history", "7-Tage-Schlafverlauf"), color = Color(0xFF818CF8), fontWeight = FontWeight.Bold)
                     val maxMin = maxOf(600, orderedDays.maxOfOrNull { it.totalSleepMinutes } ?: 600)
                     BarChart(
                         values = orderedDays.map { it.totalSleepMinutes },
@@ -379,14 +413,17 @@ internal fun SleepDetailScreen(
                                 awake = selectedDay.awakeMinutes
                             )
                         } else {
-                            Text("Keine Schlafdaten für diesen Tag", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                            Text(tr("No sleep data for this day", "Keine Schlafdaten für diesen Tag"), fontSize = 12.sp, color = Color(0xFF9CA3AF))
                         }
                     }
                 }
             }
         }
 
-        val noteText = "Der Verlauf zeigt Zeitabschnitte der Uhr. REM ist geschätzt. Bei fehlenden Phasen werden auch die Phasensummen geschätzt. Die App berechnet den Schlafscore und schätzt die Atemqualität nur mit nächtlichen SpO₂-Werten."
+        val noteText = tr(
+            "Timeline shows sleep stages distributed over the recorded sleep window. REM is estimated. If detailed watch segments are missing, stages are synthesized from watch totals. Sleep score is calculated and breathing quality is estimated from nightly SpO₂ only.",
+            "Der Verlauf zeigt Zeitabschnitte der Uhr. REM ist geschätzt. Bei fehlenden Phasen werden auch die Phasensummen geschätzt. Die App berechnet den Schlafscore und schätzt die Atemqualität nur mit nächtlichen SpO₂-Werten."
+        )
         Text(
             noteText,
             fontSize = 12.sp,
@@ -404,12 +441,12 @@ private fun SleepPhaseAnalysisList(
 ) {
     val total = (deep + light + rem + awake).coerceAtLeast(1)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SleepPhaseBarRow("Tiefschlaf", "Ziel 15–25%", deep, (deep * 100) / total, Color(0xFF6366F1))
-        SleepPhaseBarRow("Leichtschlaf", null, light, (light * 100) / total, Color(0xFF38BDF8))
+        SleepPhaseBarRow(tr("Deep sleep", "Tiefschlaf"), tr("Target 15–25%", "Ziel 15–25%"), deep, (deep * 100) / total, Color(0xFF6366F1))
+        SleepPhaseBarRow(tr("Light sleep", "Leichtschlaf"), null, light, (light * 100) / total, Color(0xFF38BDF8))
         if (rem > 0) {
-            SleepPhaseBarRow("REM (geschätzt)", "Ziel 20–25%", rem, (rem * 100) / total, Color(0xFFA855F7))
+            SleepPhaseBarRow(tr("REM (estimated)", "REM (geschätzt)"), tr("Target 20–25%", "Ziel 20–25%"), rem, (rem * 100) / total, Color(0xFFA855F7))
         }
-        SleepPhaseBarRow("Wachphasen", "Ziel <10%", awake, (awake * 100) / total, Color(0xFFFBBF24))
+        SleepPhaseBarRow(tr("Awake", "Wachphasen"), tr("Target <10%", "Ziel <10%"), awake, (awake * 100) / total, Color(0xFFFBBF24))
     }
 }
 
@@ -522,7 +559,7 @@ internal fun ActivityDetailScreen(
             enabled = ble.isPaired,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Von Uhr synchronisieren")
+            Text(tr("Sync from watch", "Von Uhr synchronisieren"))
         }
     }
 }
@@ -585,7 +622,7 @@ internal fun HeartRateDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Tagesverlauf (Heute)", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+                    Text(tr("Daily timeline (today)", "Tagesverlauf (Heute)"), color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
                     if (todayPts.isNotEmpty()) {
                         Text(
                             "Min $todayMin · Ø $todayAvg · Max $todayMax",
@@ -598,7 +635,7 @@ internal fun HeartRateDetailScreen(
                     HeartRateTimelineChart(points = todayPts)
                 } else {
                     Text(
-                        "Noch keine Puls-Verlaufspunkte für heute synchronisiert.",
+                        tr("No heart rate timeline points synced for today yet.", "Noch keine Puls-Verlaufspunkte für heute synchronisiert."),
                         fontSize = 13.sp,
                         color = Color(0xFF9CA3AF)
                     )
@@ -608,10 +645,10 @@ internal fun HeartRateDetailScreen(
 
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("7-Tage-Übersicht", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+                Text(tr("7-day overview", "7-Tage-Übersicht"), color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
                 val hrDays = hub.health.historyDays.take(7).filter { it.avgHeartRateBpm > 0 || it.minHeartRateBpm > 0 || it.maxHeartRateBpm > 0 }
                 if (hrDays.isEmpty()) {
-                    Text("Noch keine Tageswerte zur Herzfrequenz vorhanden.", fontSize = 13.sp, color = Color(0xFF9CA3AF))
+                    Text(tr("No daily heart rate values available yet.", "Noch keine Tageswerte zur Herzfrequenz vorhanden."), fontSize = 13.sp, color = Color(0xFF9CA3AF))
                 } else {
                     hrDays.forEach { day ->
                         val rest = if (day.restingHrBpm > 0) " · Ruhe ${day.restingHrBpm}" else ""
@@ -630,7 +667,7 @@ internal fun HeartRateDetailScreen(
             enabled = ble.isPaired,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Von Uhr synchronisieren")
+            Text(tr("Sync from watch", "Von Uhr synchronisieren"))
         }
     }
 }
@@ -686,7 +723,7 @@ internal fun Spo2TempDetailScreen(
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 val strings = LocalStrings.current
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("7-Tage-SpO2-Verlauf", color = Color(0xFF06B6D4), fontWeight = FontWeight.Bold)
+                    Text(tr("7-day SpO2 history", "7-Tage-SpO2-Verlauf"), color = Color(0xFF06B6D4), fontWeight = FontWeight.Bold)
                     BarChart(
                         values = spo2Days.map { it.avgSpo2Pct },
                         labels = spo2Days.map { shortDateLabel(it.dateIso) },
@@ -712,7 +749,7 @@ internal fun Spo2TempDetailScreen(
             enabled = ble.isPaired,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Von Uhr synchronisieren")
+            Text(tr("Sync from watch", "Von Uhr synchronisieren"))
         }
     }
 }
@@ -797,7 +834,7 @@ internal fun StressDetailScreen(
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 val strings = LocalStrings.current
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Tagesdurchschnitt", color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
+                    Text(tr("Daily average", "Tagesdurchschnitt"), color = Color(0xFFA855F7), fontWeight = FontWeight.Bold)
                     stressDays.forEach { day ->
                         Text(
                             "${day.dateIso}: Ø ${day.avgStress} (${stressLabelDe(day.avgStress)})",
@@ -814,7 +851,7 @@ internal fun StressDetailScreen(
             enabled = ble.isPaired,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Von Uhr synchronisieren")
+            Text(tr("Sync from watch", "Von Uhr synchronisieren"))
         }
     }
 }
@@ -860,7 +897,7 @@ internal fun LibreDetailScreen(
                 } else {
                     Text("Noch keine LibreGlance-Daten empfangen.", fontSize = 13.sp, color = Color(0xFF9CA3AF))
                 }
-                Text("Zielbereich ${hub.libre.lowMgDl}–${hub.libre.highMgDl} mg/dL", fontSize = 12.sp, color = Color(0xFF9CA3AF))
+                Text(tr("Target range", "Zielbereich") + " ${hub.libre.lowMgDl}–${hub.libre.highMgDl} mg/dL", fontSize = 12.sp, color = Color(0xFF9CA3AF))
             }
         }
 
@@ -868,7 +905,7 @@ internal fun LibreDetailScreen(
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 val strings = LocalStrings.current
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Verlauf (mg/dL)", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    Text(tr("History (mg/dL)", "Verlauf (mg/dL)"), color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                     BarChart(
                         values = hub.libre.bars,
                         labels = emptyList(),
@@ -932,7 +969,7 @@ internal fun MarstekDetailScreen(
                         color = Color(0xFFD1D5DB)
                     )
                     Text(
-                        "Heute PV ${String.format(Locale.GERMANY, "%.1f", hub.marstek.dailyPvWh / 1000.0)} kWh",
+                        tr("Today PV", "Heute PV") + " ${String.format(Locale.GERMANY, "%.1f", hub.marstek.dailyPvWh / 1000.0)} kWh",
                         fontSize = 13.sp,
                         color = Color(0xFFA7F3D0)
                     )
@@ -950,7 +987,7 @@ internal fun MarstekDetailScreen(
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
                 val strings = LocalStrings.current
     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("SoC-Verlauf (%)", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                    Text(tr("SoC history (%)", "SoC-Verlauf (%)"), color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                     BarChart(
                         values = hub.marstek.socBars,
                         labels = emptyList(),
@@ -968,6 +1005,35 @@ internal fun MarstekDetailScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Apps abfragen")
+        }
+    }
+}
+
+@Composable
+internal fun MarketDetailScreen(
+    hub: HubState,
+    ble: BleUiState,
+    bleManager: HuaweiBleManager
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Börsenübersicht (MarketWatch Pro)", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                MarketOverviewPreviewSection(hub.marketOverview)
+            }
+        }
+
+        Button(
+            onClick = { bleManager.manualSyncMarketToWatch() },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (ble.isPaired) "Jetzt synchronisieren (MarketWatch → Uhr)" else "Daten von MarketWatch Pro abrufen")
         }
     }
 }

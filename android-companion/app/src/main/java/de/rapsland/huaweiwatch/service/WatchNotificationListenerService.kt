@@ -77,7 +77,8 @@ class WatchNotificationListenerService : NotificationListenerService() {
         }
 
         val extras = notification.extras ?: return
-        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val chat = pkg in setOf("com.whatsapp", "com.whatsapp.w4b", "com.facebook.orca", "com.facebook.mlite")
+        val rawTitle = cleanNotificationLabel(extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty())
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val normalText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
@@ -85,7 +86,18 @@ class WatchNotificationListenerService : NotificationListenerService() {
         if (rawTitle.isEmpty() && body.isEmpty()) return
 
         var title = rawTitle
-        if (isCall || looksLikePhoneNumber(rawTitle)) {
+        if (chat && !isCall) {
+            val style = runCatching {
+                androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+            }.getOrNull()
+            val person = style?.messages?.lastOrNull()?.person
+            val group = style?.isGroupConversation == true
+            title = chatTitle(rawTitle, person?.name?.toString(), group) { number ->
+                lookupContactByPhone(number)
+                    ?: (if (!group) resolveContactUri(person?.uri.orEmpty()) else null)
+                    ?: (if (!group) resolveCallerDisplayName(extras, "", "") else null)
+            }
+        } else if (isCall || looksLikePhoneNumber(rawTitle)) {
             val resolvedName = resolveCallerDisplayName(extras, rawTitle, body)
             if (!resolvedName.isNullOrBlank()) {
                 title = resolvedName
@@ -96,7 +108,7 @@ class WatchNotificationListenerService : NotificationListenerService() {
         }
 
         val appLabel = resolveAppLabel(pkg)
-        val sender = subText.ifBlank { appLabel }.take(64)
+        val sender = (if (chat) appLabel else subText.ifBlank { appLabel }).take(64)
         val finalTitle = title.ifBlank { appLabel }.take(96)
         val nowMs = System.currentTimeMillis()
         val contentFingerprint = (pkg + "|" + finalTitle + "|" + body).hashCode()
@@ -190,20 +202,6 @@ class WatchNotificationListenerService : NotificationListenerService() {
     private fun isDialerPackage(pkg: String): Boolean =
         pkg in DIALER_PACKAGES
 
-    private fun looksLikePhoneNumber(text: String): Boolean {
-        val trimmed = text.trim()
-        if (trimmed.length < 4) return false
-        var digits = 0
-        for (ch in trimmed) {
-            when {
-                ch.isDigit() -> digits++
-                ch in PHONE_ALLOWED_CHARS -> Unit
-                else -> return false
-            }
-        }
-        return digits >= 4
-    }
-
     private fun resolveCallerDisplayName(extras: Bundle, rawTitle: String, rawBody: String): String? {
         // 1. Check Android CallStyle / People extras first (may already carry contact name or tel:/lookup URI)
         val personCandidates = mutableListOf<Person>()
@@ -227,17 +225,7 @@ class WatchNotificationListenerService : NotificationListenerService() {
         }
 
         for (person in personCandidates) {
-            val pName = person.name?.toString()?.trim().orEmpty()
-            if (pName.isNotEmpty() && !looksLikePhoneNumber(pName)) {
-                return pName
-            }
-            val uriStr = person.uri?.trim().orEmpty()
-            if (uriStr.startsWith("tel:", ignoreCase = true)) {
-                val tel = Uri.decode(uriStr.substring(4)).trim()
-                lookupContactByPhone(tel)?.let { return it }
-            } else if (uriStr.startsWith("content://com.android.contacts/", ignoreCase = true)) {
-                lookupContactByUri(Uri.parse(uriStr))?.let { return it }
-            }
+            resolvePerson(person)?.let { return it }
         }
 
         // 2. Fallback: look up phone number from title or body via ContactsContract.PhoneLookup
@@ -246,6 +234,25 @@ class WatchNotificationListenerService : NotificationListenerService() {
         }
         if (looksLikePhoneNumber(rawBody)) {
             lookupContactByPhone(rawBody)?.let { return it }
+        }
+        return null
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+    private fun resolvePerson(person: Person): String? {
+        val pName = cleanNotificationLabel(person.name?.toString().orEmpty())
+        if (pName.isNotEmpty() && !looksLikePhoneNumber(pName)) {
+            return pName
+        }
+        return resolveContactUri(person.uri?.trim().orEmpty())
+    }
+
+    private fun resolveContactUri(uriStr: String): String? {
+        if (uriStr.startsWith("tel:", ignoreCase = true)) {
+            val tel = Uri.decode(uriStr.substring(4)).trim()
+            lookupContactByPhone(tel)?.let { return it }
+        } else if (uriStr.startsWith("content://com.android.contacts/", ignoreCase = true)) {
+            lookupContactByUri(Uri.parse(uriStr))?.let { return it }
         }
         return null
     }
@@ -310,7 +317,6 @@ class WatchNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val HUAWEI_HEALTH_PACKAGE = "com.huawei.health"
-        private const val PHONE_ALLOWED_CHARS = " +-().*/#"
         private val DIALER_PACKAGES = setOf(
             "com.google.android.dialer",
             "com.android.dialer",

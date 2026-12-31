@@ -15,11 +15,17 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <permission
+        android:name="de.rapsland.huaweiwatch.permission.PUSH_MARKET_DATA"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="de.rapsland.huaweiwatch.permission.PUSH_MARKET_DATA" />
+
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <queries>
         <package android:name="com.libreglance.app" />
         <package android:name="de.rapsland.marstekbeyond" />
+        <package android:name="com.marketwatch.app" />
         <package android:name="com.huawei.health" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -71,6 +77,16 @@
                 <action android:name="de.rapsland.huaweiwatch.ACTION_LIBRE_UPDATE" />
                 <action android:name="de.rapsland.huaweiwatch.ACTION_MARSTEK_UPDATE" />
                 <action android:name="com.eveningoutpost.dexdrip.BgEstimate" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".service.MarketDataReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="de.rapsland.huaweiwatch.permission.PUSH_MARKET_DATA">
+            <intent-filter>
+                <action android:name="de.rapsland.huaweiwatch.ACTION_MARKET_UPDATE" />
             </intent-filter>
         </receiver>
     </application>

@@ -102,6 +102,8 @@ class HuaweiSession(
     private val weatherMutex = Mutex()
     private val filePullMutex = Mutex()
     private val requestMutex = Mutex()
+    // Hold only while encoding and writing a complete packet, never while awaiting a reply.
+    private val packets = PacketWriter(writeFrame)
 
     data class HistoricalHealthResult(
         val daily: List<WatchHealth.DailyHealthSummary>,
@@ -415,8 +417,7 @@ class HuaweiSession(
     suspend fun sendFireAndForget(serviceId: Int, commandId: Int, tlv: HuaweiTLV, encrypted: Boolean = true) {
         runCatching {
             currentCoroutineContext().ensureActive()
-            val frames = buildFrames(serviceId, commandId, tlv, encrypted, sliced = false)
-            for (frame in frames) writeFrame(frame)
+            packets.send { buildFrames(serviceId, commandId, tlv, encrypted, sliced = false) }
         }.onFailure { err ->
             if (err is CancellationException) throw err
             log(LogKind.ERROR, "Senden fehlgeschlagen: ${err.message}")
@@ -433,15 +434,17 @@ class HuaweiSession(
         timeoutMs: Long = 10_000L,
         quiet: Boolean = false
     ): HuaweiPacket = requestMutex.withLock {
-        val frames = buildFrames(serviceId, commandId, tlv, encrypted, sliced)
-        if (!quiet) {
-            val total = frames.sumOf { it.size }
-            log(LogKind.SENT, "$label ($total B${if (frames.size > 1) ", ${frames.size} Teile" else ""})")
-        }
         val waiter = Waiter(serviceId = serviceId, commandId = commandId, deferred = CompletableDeferred())
         waiters.add(waiter)
         try {
-            for (frame in frames) writeFrame(frame)
+            packets.send {
+                val frames = buildFrames(serviceId, commandId, tlv, encrypted, sliced)
+                if (!quiet) {
+                    val total = frames.sumOf { it.size }
+                    log(LogKind.SENT, "$label ($total B${if (frames.size > 1) ", ${frames.size} Teile" else ""})")
+                }
+                frames
+            }
             return withTimeoutOrNull(timeoutMs) { waiter.deferred.await() }
                 ?: throw HuaweiProtocolException("Zeitüberschreitung: $label")
         } finally {
@@ -928,9 +931,10 @@ class HuaweiSession(
                     try {
                         val payloads = FileUpload.chunkPayloads(current.data, offset, size, current.unitSize, current.fileId)
                         for (payload in payloads) {
-                            val body = if (current.encrypt) encryptRaw(payload) else payload
-                            val frames = HuaweiPacket.serializeSliced(FileUpload.SERVICE_ID, FileUpload.Command.CHUNK, body, sliceSize)
-                            for (frame in frames) writeFrame(frame)
+                            packets.send {
+                                val body = if (current.encrypt) encryptRaw(payload) else payload
+                                HuaweiPacket.serializeSliced(FileUpload.SERVICE_ID, FileUpload.Command.CHUNK, body, sliceSize)
+                            }
                         }
                         val sentEnd = minOf(offset + size, current.data.size)
                         current.progress(sentEnd.toDouble() / current.data.size.toDouble())
@@ -964,11 +968,10 @@ class HuaweiSession(
     ): P2P.Message {
         val seq = p2pSequence.updateAndGet { (it % 32766) + 1 }
         val tlv = P2P.request(kind, seq, source, destination, sourceFingerprint, destinationFingerprint, data)
-        val frames = buildFrames(P2P.SERVICE_ID, P2P.COMMAND_ID, tlv, encrypted = true, sliced = true)
         val deferred = CompletableDeferred<P2P.Message>()
         p2pWaiters[seq] = deferred
         try {
-            for (frame in frames) writeFrame(frame)
+            packets.send { buildFrames(P2P.SERVICE_ID, P2P.COMMAND_ID, tlv, encrypted = true, sliced = true) }
             return withTimeout(timeoutMs) { deferred.await() }
         } finally {
             p2pWaiters.remove(seq)
@@ -1066,31 +1069,14 @@ class HuaweiSession(
             vibrate = vibrate,
             timestampSec = timestampSec
         )
-        runCatching {
-            request(
-                WatchNotification.SERVICE_ID,
-                WatchNotification.COMMAND_ID,
-                tlv,
-                label = "Mitteilung (${appId ?: "system"} #$id)",
-                sliced = true,
-                timeoutMs = 5_000L
-            )
-        }
+        // A notification needs no reply data. Waiting for missing ACKs stalls every subsequent push.
+        packets.send { buildFrames(WatchNotification.SERVICE_ID, WatchNotification.COMMAND_ID, tlv, true, true) }
         return id to msgType
     }
 
     suspend fun dismissWatchNotification(id: Int, msgType: Int) {
-        val tlv = WatchNotification.delete(id, msgType)
-        runCatching {
-            request(
-                WatchNotification.SERVICE_ID,
-                WatchNotification.DELETE_COMMAND_ID,
-                tlv,
-                label = "Mitteilung löschen (#$id)",
-                timeoutMs = 4_000L,
-                quiet = true
-            )
-        }
+        sendFireAndForget(WatchNotification.SERVICE_ID, WatchNotification.DELETE_COMMAND_ID,
+            WatchNotification.delete(id, msgType))
     }
 
     suspend fun consultWeatherCapabilities() {
@@ -1289,22 +1275,16 @@ class HuaweiSession(
         var forecastSent = false
         if (forecast.isNotEmpty() || hourly.isNotEmpty()) {
             val todayUtcStartSec = (current.observationTimeSec.toLong() / 86_400L) * 86_400L
-            val tz = java.util.TimeZone.getDefault()
             val gbForecast = forecast.take(8).mapIndexed { idx, day ->
                 val dayStart = todayUtcStartSec + idx * 86_400L
                 val dayEnd = dayStart + 86_400L
-                val srOffsetSec = tz.getOffset(day.sunriseSec.toLong() * 1000L) / 1000
-                val ssOffsetSec = tz.getOffset(day.sunsetSec.toLong() * 1000L) / 1000
-                val validSr = if (day.sunriseSec.toLong() in (dayStart + 1)..dayEnd) day.sunriseSec + srOffsetSec else 0
-                val validSs = if (day.sunsetSec.toLong() in (dayStart + 1)..dayEnd) day.sunsetSec + ssOffsetSec else 0
+                val validSr = if (day.sunriseSec.toLong() in (dayStart + 1)..dayEnd) day.sunriseSec else 0
+                val validSs = if (day.sunsetSec.toLong() in (dayStart + 1)..dayEnd) day.sunsetSec else 0
                 day.copy(
                     timestampSec = current.observationTimeSec + idx * 86_400,
                     sunriseSec = validSr,
                     sunsetSec = validSs
                 )
-            }
-            gbForecast.firstOrNull()?.let { d0 ->
-                log(LogKind.INFO, "Wetter 0x0F/0x08 Tag0: sr=${d0.sunriseSec} ss=${d0.sunsetSec} (local offset=${tz.getOffset(d0.timestampSec.toLong() * 1000L) / 1000}s)")
             }
             val forecastTlv = WatchWeather.buildForecastTlv(
                 days = gbForecast,

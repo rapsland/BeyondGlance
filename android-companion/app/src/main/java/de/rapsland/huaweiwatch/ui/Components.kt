@@ -363,12 +363,12 @@ internal fun SleepStagesBar(deep: Int, light: Int, rem: Int = 0, awake: Int) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            StageLegendDot("Tief ${formatDurationHhMm(deep)}", Color(0xFF6366F1))
-            StageLegendDot("Leicht ${formatDurationHhMm(light)}", Color(0xFF38BDF8))
+            StageLegendDot("${tr("Deep", "Tief")} ${formatDurationHhMm(deep)}", Color(0xFF6366F1))
+            StageLegendDot("${tr("Light", "Leicht")} ${formatDurationHhMm(light)}", Color(0xFF38BDF8))
             if (rem > 0) {
                 StageLegendDot("REM ${formatDurationHhMm(rem)}", Color(0xFFA855F7))
             }
-            StageLegendDot("Wach ${formatDurationHhMm(awake)}", Color(0xFFFBBF24))
+            StageLegendDot("${tr("Awake", "Wach")} ${formatDurationHhMm(awake)}", Color(0xFFFBBF24))
         }
     }
 }
@@ -425,11 +425,17 @@ internal fun SleepHypnogramChart(
         else -> Color(0xFF6366F1)
     }
 
+    val awakeLabel = tr("Awake", "Wach")
+    val lightFullLabel = tr("Light sleep", "Leichtschlaf")
+    val deepFullLabel = tr("Deep sleep", "Tiefschlaf")
+    val lightShortLabel = tr("Light", "Leicht")
+    val deepShortLabel = tr("Deep", "Tief")
+
     fun stageName(stage: Int): String = when (stage) {
-        1 -> "Wach"
+        1 -> awakeLabel
         2 -> "REM"
-        3 -> "Leichtschlaf"
-        else -> "Tiefschlaf"
+        3 -> lightFullLabel
+        else -> deepFullLabel
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -471,7 +477,7 @@ internal fun SleepHypnogramChart(
             }
         } else {
             Text(
-                "Tippe oder ziehe über das Diagramm, um Uhrzeit & Phase zu sehen",
+                tr("Tap or drag across the chart to inspect time & phase", "Tippe oder ziehe über das Diagramm, um Uhrzeit & Phase zu sehen"),
                 fontSize = 11.sp,
                 color = Color(0xFF9CA3AF)
             )
@@ -501,7 +507,7 @@ internal fun SleepHypnogramChart(
             val plotWidth = (size.width - plotLeft).coerceAtLeast(1f)
             val rowCount = 4
             val rowH = size.height / rowCount.toFloat()
-            val stageLabels = listOf("Wach", "REM", "Leicht", "Tief")
+            val stageLabels = listOf(awakeLabel, "REM", lightShortLabel, deepShortLabel)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = android.graphics.Color.parseColor("#9CA3AF")
                 textSize = labelSizePx
@@ -609,7 +615,7 @@ internal fun HeartRateTimelineChart(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "Uhrzeit: ${timeFmt.format(Date(selectedPoint.timestampSec * 1000L))}",
+                    "${tr("Time", "Uhrzeit")}: ${timeFmt.format(Date(selectedPoint.timestampSec * 1000L))}",
                     fontSize = 12.sp,
                     color = Color(0xFFD1D5DB)
                 )
@@ -622,7 +628,7 @@ internal fun HeartRateTimelineChart(
             }
         } else {
             Text(
-                "Tippe oder ziehe über die Kurve für genaue Uhrzeit & Puls",
+                tr("Tap or drag across the curve for exact time & heart rate", "Tippe oder ziehe über die Kurve für genaue Uhrzeit & Puls"),
                 fontSize = 11.sp,
                 color = Color(0xFF9CA3AF)
             )

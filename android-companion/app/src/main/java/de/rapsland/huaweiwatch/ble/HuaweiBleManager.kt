@@ -148,6 +148,7 @@ class HuaweiBleManager(
     private var reconnectJob: Job? = null
     @Volatile private var marstekWasOpenOnWatch = false
     @Volatile private var lastMarstekOpenSyncMs = 0L
+    @Volatile private var pendingMarstekWakeUntilMs = 0L
     @Volatile private var libreWasOpenOnWatch = false
     @Volatile private var lastLibreOpenSyncMs = 0L
     @Volatile private var lastActivitySignalMs = 0L
@@ -829,35 +830,30 @@ class HuaweiBleManager(
         writeMutex.withLock {
             val sock = rfcommSocket
             if (sock != null && sock.isConnected) {
-                runCatching {
-                    sock.outputStream.write(bytes)
-                    sock.outputStream.flush()
-                }.onFailure { err ->
-                    appendLog(LogKind.ERROR, "SPP-Schreibfehler: ${err.message}")
-                }
+                sock.outputStream.write(bytes)
+                sock.outputStream.flush()
                 return
             }
-            val g = gatt ?: return
-            val c = writeChar ?: return
+            val g = gatt ?: error("GATT getrennt")
+            val c = writeChar ?: error("GATT nicht bereit")
             val def = CompletableDeferred<Boolean>()
             writeDeferred = def
-            val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            val okStart = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(c, bytes, writeType) == BluetoothGatt.GATT_SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                c.writeType = writeType
-                @Suppress("DEPRECATION")
-                c.value = bytes
-                @Suppress("DEPRECATION")
-                g.writeCharacteristic(c)
-            }
-            if (!okStart) {
+            try {
+                val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                val okStart = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    g.writeCharacteristic(c, bytes, writeType) == BluetoothGatt.GATT_SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    c.writeType = writeType
+                    @Suppress("DEPRECATION")
+                    c.value = bytes
+                    @Suppress("DEPRECATION")
+                    g.writeCharacteristic(c)
+                }
+                check(okStart && withTimeoutOrNull(4_000L) { def.await() } == true) { "GATT-Schreibfehler" }
+            } finally {
                 writeDeferred = null
-                return
             }
-            runCatching { withTimeout(4_000L) { def.await() } }
-            writeDeferred = null
         }
     }
 
@@ -967,6 +963,8 @@ class HuaweiBleManager(
             return when (cleanName.lowercase(Locale.ROOT)) {
                 "marstek" -> WatchBinParser.MARSTEK_WATCH_PACKAGE
                 "libre" -> WatchBinParser.LIBRE_WATCH_PACKAGE
+                "sleep", "schlaf" -> WatchBinParser.SLEEP_WATCH_PACKAGE
+                "market", "markt", "maerkte" -> WatchBinParser.MARKET_WATCH_PACKAGE
                 "beyondglance" -> WatchBinParser.DEFAULT_WATCH_PACKAGE
                 else -> ""
             }
@@ -974,6 +972,8 @@ class HuaweiBleManager(
         val known = listOf(
             WatchBinParser.LIBRE_WATCH_PACKAGE,
             WatchBinParser.MARSTEK_WATCH_PACKAGE,
+            WatchBinParser.SLEEP_WATCH_PACKAGE,
+            WatchBinParser.MARKET_WATCH_PACKAGE,
             WatchBinParser.DEFAULT_WATCH_PACKAGE
         ) + bundled.map { it.packageName }
         // GT 2 Pro LiteOS truncates package names in 0x2A/0x02 & 0x2A/0x03 to 30 characters
@@ -1029,6 +1029,8 @@ class HuaweiBleManager(
                 val label = when (pkg) {
                     WatchBinParser.MARSTEK_WATCH_PACKAGE -> "Marstek"
                     WatchBinParser.LIBRE_WATCH_PACKAGE -> "Libre"
+                    WatchBinParser.SLEEP_WATCH_PACKAGE -> "Sleep"
+                    WatchBinParser.MARKET_WATCH_PACKAGE -> "Market"
                     else -> pkg.substringAfterLast('.')
                 }
                 byPkg[pkg] = WatchApps.InstalledApp(
@@ -1190,6 +1192,108 @@ class HuaweiBleManager(
         }
     }
 
+    /**
+     * Explicit manual sync for Market watch app: asks MarketWatch Pro for a fresh 6-instrument
+     * snapshot (zero network logic inside BeyondGlance) and pushes to the GT 2 Pro (with wake
+     * for this explicit user action so `last_market.json` is immediately cached on the watch).
+     */
+    fun manualSyncMarketToWatch() {
+        val now = System.currentTimeMillis()
+        lastWatchAppContactMs = now
+        lastWatchAppContactByPkg[WatchBinParser.MARKET_WATCH_PACKAGE] = now
+        requestMarketRefresh(forceNetwork = true)
+        if (!session.isPaired) {
+            appendLog(LogKind.INFO, "Sync-Anfrage an MarketWatch Pro gesendet (Uhr derzeit nicht verbunden)")
+            return
+        }
+        if (hubStore.state.value.marketOverview.hasValue) {
+            pushSnapshotToWatch(
+                destinationPkg = WatchBinParser.MARKET_WATCH_PACKAGE,
+                forceIfInactive = true,
+                allowWake = true
+            )
+        } else {
+            scheduleFallbackPushIfNoUpdate(
+                pkg = WatchBinParser.MARKET_WATCH_PACKAGE,
+                triggerTs = now,
+                allowWake = true,
+                delayMs = 6_000L
+            )
+        }
+    }
+
+    fun manualSyncSleepToWatch() {
+        val now = System.currentTimeMillis()
+        lastWatchAppContactMs = now
+        lastWatchAppContactByPkg[WatchBinParser.SLEEP_WATCH_PACKAGE] = now
+        if (!session.isPaired) {
+            appendLog(LogKind.ERROR, "Bitte zuerst mit der Watch verbinden")
+            return
+        }
+        scope.launch {
+            val h = hubStore.state.value.health
+            val hasTodaySleep = h.today("sleep", h.sleepMinutes)?.let { it > 0 } == true
+            if (!hasTodaySleep) {
+                refreshHealthFromWatchInternal(fullHistory = true)
+            }
+            pushSnapshotToWatch(
+                destinationPkg = WatchBinParser.SLEEP_WATCH_PACKAGE,
+                forceIfInactive = true,
+                allowWake = true
+            )
+        }
+    }
+
+    private suspend fun maybePushDailySleepToWatch(fromWakeHealthSync: Boolean) {
+        if (!session.isPaired) return
+        val st = hubStore.state.value
+        if (!st.sleepAppEnabled) return
+        val sleepPkg = WatchBinParser.SLEEP_WATCH_PACKAGE
+        val installedPkgs = _uiState.value.installedApps.map { it.packageName }.toSet()
+        if (sleepPkg !in knownFingerprints && sleepPkg !in installedPkgs) return
+
+        val nowMs = System.currentTimeMillis()
+        val zone = java.time.ZoneId.systemDefault()
+        val nowZdt = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+        val todayIso = nowZdt.toLocalDate().toString()
+        // Strictly once per day: once sent today, do nothing until tomorrow (zero battery waste).
+        if (st.sleepLastPushedDateIso == todayIso) return
+
+        when (st.sleepSyncMode) {
+            0 -> {
+                // Default: send once as soon as the person is awake and today's sleep is available.
+                if (!fromWakeHealthSync) return
+                val h = st.health
+                val hasTodaySleep = h.today("sleep", h.sleepMinutes)?.let { it > 0 } == true
+                if (!hasTodaySleep) return
+                val nowSec = nowMs / 1000L
+                val awakeConfirmed = (h.nightEnd > 0L && nowSec >= h.nightEnd + 300L) ||
+                    (h.nightEnd == 0L && nowZdt.hour >= 5)
+                if (!awakeConfirmed) return
+                appendLog(LogKind.INFO, "😴 Morgendlicher Schlaf-Push (aufgewacht) → $sleepPkg")
+                pushSnapshotToWatch(destinationPkg = sleepPkg, forceIfInactive = true, allowWake = true)
+            }
+            1 -> {
+                // Fixed morning time (HH:MM, default 10:00): always fetch fresh sleep data from
+                // the watch before pushing so partial early morning readings are never sent.
+                if (fromWakeHealthSync) return
+                val nowMin = nowZdt.hour * 60 + nowZdt.minute
+                val targetMin = st.sleepSyncHour * 60 + st.sleepSyncMinute
+                if (nowMin < targetMin) return
+                refreshHealthFromWatchInternal(fullHistory = true)
+                val updated = hubStore.state.value.health
+                if (updated.sleepMinutes > 0 || updated.historyDays.isNotEmpty()) {
+                    appendLog(
+                        LogKind.INFO,
+                        "😴 Geplanter Schlaf-Push (%02d:%02d) → %s".format(st.sleepSyncHour, st.sleepSyncMinute, sleepPkg)
+                    )
+                    pushSnapshotToWatch(destinationPkg = sleepPkg, forceIfInactive = true, allowWake = true)
+                }
+            }
+            else -> return // 2 = manual only
+        }
+    }
+
     fun manualSyncLibreToWatch() {
         val now = System.currentTimeMillis()
         lastWatchAppContactMs = now
@@ -1225,30 +1329,27 @@ class HuaweiBleManager(
         // Presence loop already runs every 3s using silent P2P.Kind.DATA; nothing extra needed.
     }
 
+    fun consumeScheduledMarstekWake(): Boolean {
+        val until = pendingMarstekWakeUntilMs
+        if (until <= 0L) return false
+        pendingMarstekWakeUntilMs = 0L
+        return System.currentTimeMillis() <= until
+    }
+
+    private fun isQuietHoursNow(): Boolean {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        return hour >= 21 || hour < 7
+    }
+
     private suspend fun checkOpenWatchAppsOnce() {
         if (!session.isPaired) return
         if (_uiState.value.uploadProgress != null) return
         val curSt = hubStore.state.value
-        val marstekPkg = WatchBinParser.MARSTEK_WATCH_PACKAGE
         val librePkg = WatchBinParser.LIBRE_WATCH_PACKAGE
 
-        if (curSt.marstekAppEnabled) {
-            val isOpen = probeWatchAppOpenSilent(marstekPkg)
-            val ts = System.currentTimeMillis()
-            if (isOpen) {
-                lastWatchAppContactMs = ts
-                lastWatchAppContactByPkg[marstekPkg] = ts
-                if (!marstekWasOpenOnWatch || (ts - lastMarstekOpenSyncMs) >= 15_000L) {
-                    marstekWasOpenOnWatch = true
-                    lastMarstekOpenSyncMs = ts
-                    appendLog(LogKind.INFO, "⌚ Marstek auf Uhr geöffnet erkannt (0xCF) — hole Live-Daten…")
-                    requestMarstekRefresh(forceNetwork = true)
-                    scheduleFallbackPushIfNoUpdate(marstekPkg, ts, allowWake = false, delayMs = 4_000L)
-                }
-            } else if (marstekWasOpenOnWatch) {
-                marstekWasOpenOnWatch = false
-            }
-        }
+        // Marstek no longer uses 3-second P2P.DATA polling to preserve watch battery.
+        // Instead, startPeriodicSourceRefreshLoop() refreshes & wakes Marstek on the user's
+        // configured 0.5h..24h schedule (outside quiet hours).
 
         if (curSt.libreAppEnabled && _uiState.value.installedApps.any { it.packageName == librePkg }) {
             val isOpen = probeWatchAppOpenSilent(librePkg)
@@ -1321,6 +1422,20 @@ class HuaweiBleManager(
                     cleanPkg == WatchBinParser.MARSTEK_WATCH_PACKAGE || appHint == "marstek" -> {
                         requestMarstekRefresh(forceNetwork = force || true)
                     }
+                    cleanPkg == WatchBinParser.SLEEP_WATCH_PACKAGE || appHint == "sleep" -> {
+                        if (force) {
+                            scope.launch {
+                                refreshHealthFromWatchInternal(fullHistory = true)
+                                pushSnapshotToWatch(destinationPkg = WatchBinParser.SLEEP_WATCH_PACKAGE, forceIfInactive = true, allowWake = false)
+                            }
+                        }
+                    }
+                    cleanPkg == WatchBinParser.MARKET_WATCH_PACKAGE || appHint == "market" -> {
+                        // Pull-only: reply immediately with the persisted MarketWatch cache (no network call in BeyondGlance, no wake)
+                        scope.launch {
+                            pushSnapshotToWatch(destinationPkg = WatchBinParser.MARKET_WATCH_PACKAGE, forceIfInactive = true, allowWake = false)
+                        }
+                    }
                     else -> {
                         // Legacy combined BeyondGlance app
                         if (hubStore.state.value.libreAppEnabled) requestLibreRefresh(forceNetwork = true)
@@ -1357,10 +1472,27 @@ class HuaweiBleManager(
         appendLog(LogKind.INFO, "Sync-Anfrage an MarstekBeyond gesendet (force=$forceNetwork)")
     }
 
+    fun requestMarketRefresh(forceNetwork: Boolean) {
+        if (!hubStore.state.value.marketOverviewEnabled) return
+        val marketIntent = Intent(de.rapsland.huaweiwatch.service.MarketDataReceiver.ACTION_REQUEST_MARKET_REFRESH).apply {
+            setPackage(de.rapsland.huaweiwatch.service.MarketDataReceiver.MARKETWATCH_PACKAGE)
+            addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+            putExtra("forceNetwork", forceNetwork)
+        }
+        runCatching {
+            context.sendBroadcast(
+                marketIntent,
+                de.rapsland.huaweiwatch.service.MarketDataReceiver.PERMISSION_PUSH_MARKET_DATA
+            )
+        }
+        appendLog(LogKind.INFO, "Sync-Anfrage an MarketWatch Pro gesendet (force=$forceNetwork)")
+    }
+
     fun requestSourceAppRefresh(forceNetwork: Boolean) {
         val st = hubStore.state.value
         if (st.libreAppEnabled) requestLibreRefresh(forceNetwork)
         if (st.marstekAppEnabled) requestMarstekRefresh(forceNetwork)
+        if (st.marketOverviewEnabled) requestMarketRefresh(forceNetwork)
     }
 
     private fun startPeriodicSourceRefreshLoop() {
@@ -1382,11 +1514,19 @@ class HuaweiBleManager(
             if (hubStore.state.value.marstekAppEnabled && hubStore.state.value.marstekSyncIntervalMinutes > 0) {
                 requestMarstekRefresh(forceNetwork = false)
             }
+            // Catch up daily 10:00 Sleep push and any due Market slot immediately on connect
+            if (hubStore.state.value.sleepAppEnabled && hubStore.state.value.sleepSyncMode == 1) {
+                maybePushDailySleepToWatch(fromWakeHealthSync = false)
+            }
+            maybeSyncDueMarketSlotToWatch()
             while (session.isPaired) {
                 delay(5L * 60L * 1000L) // Power-optimized 5-minute scheduler tick
                 if (!session.isPaired) break
                 val now = System.currentTimeMillis()
                 val st = hubStore.state.value
+
+                // Market Watch App: deliver unpushed snapshots on reconnect and catch up missed slots
+                maybeSyncDueMarketSlotToWatch()
 
                 // Libre: default every 20 min in background (or immediately when watch app is opened)
                 if (st.libreAppEnabled && st.libreSyncIntervalMinutes > 0) {
@@ -1397,13 +1537,28 @@ class HuaweiBleManager(
                     }
                 }
 
-                // Marstek: default every 30 min (or 0 = manual only)
-                if (st.marstekAppEnabled && st.marstekSyncIntervalMinutes > 0) {
+                // Marstek: user-configured 0.5h..24h scheduled wake push (or 0 = manual only).
+                // Skipped during quiet hours (21:00–07:00) so the watch stays undisturbed at night.
+                if (st.marstekAppEnabled && st.marstekSyncIntervalMinutes > 0 && !isQuietHoursNow()) {
                     val marstekMs = st.marstekSyncIntervalMinutes * 60_000L
                     if (now - lastMarstekSyncMs >= marstekMs) {
                         lastMarstekSyncMs = now
+                        pendingMarstekWakeUntilMs = now + 20_000L
+                        lastWatchAppContactByPkg[WatchBinParser.MARSTEK_WATCH_PACKAGE] = now
+                        appendLog(LogKind.INFO, "⌚ Geplanter Marstek-Sync (${st.marstekSyncIntervalMinutes} Min.)")
                         requestMarstekRefresh(forceNetwork = true)
+                        scheduleFallbackPushIfNoUpdate(
+                            pkg = WatchBinParser.MARSTEK_WATCH_PACKAGE,
+                            triggerTs = now,
+                            allowWake = true,
+                            delayMs = 6_000L
+                        )
                     }
+                }
+
+                // Sleep Watch App: at most ONCE per morning (piggybacks on existing 5-min loop; zero extra wakeups)
+                if (st.sleepAppEnabled && st.sleepSyncMode == 1) {
+                    maybePushDailySleepToWatch(fromWakeHealthSync = false)
                 }
 
                 // Weather: every 60 min (skipped in Power Saver >= 2)
@@ -1431,6 +1586,25 @@ class HuaweiBleManager(
                     }
                 }
             }
+        }
+    }
+
+    private fun maybeSyncDueMarketSlotToWatch() {
+        if (!session.isPaired) return
+        val st = hubStore.state.value
+        if (!st.marketOverviewEnabled) return
+        val berlin = java.time.ZoneId.of("Europe/Berlin")
+        val dayOfWeek = java.time.ZonedDateTime.now(berlin).dayOfWeek
+        // Weekends completely disabled (zero Saturday/Sunday wakeups)
+        if (dayOfWeek == java.time.DayOfWeek.SATURDAY || dayOfWeek == java.time.DayOfWeek.SUNDAY) return
+        val snap = st.marketOverview
+        // Deliver any snapshot received from MarketWatch Pro while the watch was disconnected
+        if (snap.hasValue && snap.slot.isNotBlank() && st.marketLastPushedSlot != snap.slot) {
+            pushSnapshotToWatch(
+                destinationPkg = WatchBinParser.MARKET_WATCH_PACKAGE,
+                forceIfInactive = true,
+                allowWake = true
+            )
         }
     }
 
@@ -1476,12 +1650,21 @@ class HuaweiBleManager(
             }
         }
 
-        val payload = hubStore.buildWatchPayloadJson().toString()
-        val bytes = payload.toByteArray(Charsets.UTF_8)
+        val defaultPayload = hubStore.buildWatchPayloadJson().toString().toByteArray(Charsets.UTF_8)
         scope.launch {
             for (pkg in targets) {
                 if (!forceIfInactive && !isWatchAppRecentlyActive(pkg, windowMs = 25_000L)) {
                     continue
+                }
+                val bytes = when (pkg) {
+                    WatchBinParser.SLEEP_WATCH_PACKAGE ->
+                        hubStore.buildSleepWatchPayloadJson().toString().toByteArray(Charsets.UTF_8)
+                    WatchBinParser.MARKET_WATCH_PACKAGE ->
+                        de.rapsland.huaweiwatch.data.MarketOverviewParser
+                            .buildWatchP2pPayloadJson(hubStore.state.value.marketOverview)
+                            .toString()
+                            .toByteArray(Charsets.UTF_8)
+                    else -> defaultPayload
                 }
                 val fingerprint = knownFingerprints[pkg]
                     ?: _uiState.value.bundledApps.firstOrNull { it.packageName == pkg }?.fingerprint
@@ -1534,6 +1717,14 @@ class HuaweiBleManager(
                             markWatchAppConfirmedInstalled(pkg)
                             lastWatchPushSentMsByPkg[pkg] = System.currentTimeMillis()
                             hubStore.recordWatchPush()
+                            if (pkg == WatchBinParser.SLEEP_WATCH_PACKAGE) {
+                                val todayIso = java.time.LocalDate.now().toString()
+                                hubStore.recordSleepWatchPush(todayIso)
+                            }
+                            if (pkg == WatchBinParser.MARKET_WATCH_PACKAGE) {
+                                val slot = hubStore.state.value.marketOverview.slot
+                                if (slot.isNotBlank()) hubStore.recordMarketWatchPush(slot)
+                            }
                             appendLog(LogKind.SENT, "P2P -> $pkg (${bytes.size} B)")
                         } else {
                             if (reply.code == 0xC8) markWatchAppRemoved(pkg)
@@ -1556,17 +1747,27 @@ class HuaweiBleManager(
         onSent: (watchId: Int, msgType: Int) -> Unit = { _, _ -> }
     ) {
         if (!session.isPaired) return
+        val queuedAt = SystemClock.elapsedRealtime()
+        val postAge = (System.currentTimeMillis() - timestampSec * 1000L).coerceAtLeast(0)
         scope.launch {
-            val (id, msgType) = session.sendWatchNotification(
-                title = title,
-                text = text,
-                appId = packageName,
-                sender = sender,
-                vibrate = true,
-                timestampSec = timestampSec
-            )
+            val (id, msgType) = try {
+                session.sendWatchNotification(
+                    title = title,
+                    text = text,
+                    appId = packageName,
+                    sender = sender,
+                    vibrate = true,
+                    timestampSec = timestampSec
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appendLog(LogKind.ERROR, "Mitteilung nicht gesendet: $packageName (${e.javaClass.simpleName})")
+                return@launch
+            }
+            val elapsed = SystemClock.elapsedRealtime() - queuedAt
             hubStore.incrementNotificationsForwarded()
-            appendLog(LogKind.SENT, "Benachrichtigung weitergeleitet: $packageName (#$id)")
+            appendLog(LogKind.SENT, "Mitteilung geschrieben: $packageName (#$id), seit Android-Post ~${postAge}ms, Versand ${elapsed}ms")
             onSent(id, msgType)
         }
     }
@@ -1956,7 +2157,7 @@ class HuaweiBleManager(
 
             val statusSleepSegs = detailed?.statusSegments.orEmpty()
                 .filter { seg ->
-                    val inWindow = nightStart > 0 && seg.startTimeSec in nightStart until nightEnd && seg.endTimeSec > seg.startTimeSec
+                    val inWindow = nightStart > 0 && seg.startTimeSec in (nightStart - 300L)..(nightEnd + 300L) && seg.endTimeSec > seg.startTimeSec
                     inWindow && (seg.type == WatchHealth.STATUS_DEEP_SLEEP || seg.type == WatchHealth.STATUS_LIGHT_SLEEP || seg.type == WatchHealth.STATUS_AWAKE_OR_STAND)
                 }
                 .sortedBy { it.startTimeSec }
@@ -1968,6 +2169,26 @@ class HuaweiBleManager(
                     }
                     SleepSegmentSnapshot(seg.startTimeSec, seg.endTimeSec, stage)
                 }
+            val sleepSegs = if (statusSleepSegs.isNotEmpty()) {
+                statusSleepSegs
+            } else if (
+                nightStart > 0 &&
+                previous.nightStart == nightStart &&
+                previous.nightEnd == nightEnd &&
+                previous.sleepSegments.isNotEmpty() &&
+                kotlin.math.abs(previous.sleepSegments.first().startTimeSec - nightStart) <= 300L
+            ) {
+                previous.sleepSegments
+            } else {
+                synthesizeHypnogram(
+                    deepMin = todayDeepSleep,
+                    lightMin = todayLightSleep,
+                    remMin = sleepAnalysis.remMinutes,
+                    awakeMin = todayAwakeSleep,
+                    startSec = nightStart,
+                    endSec = nightEnd.takeIf { it > 0L } ?: (System.currentTimeMillis() / 1000L)
+                )
+            }
             val latestStress = stressReadings.lastOrNull()?.score ?: previous.latestStressScore
             val avgStress = if (stressReadings.isNotEmpty()) stressReadings.map { it.score }.average().toInt() else previous.avgStressScore
             val stressSnapshots = if (stressReadings.isNotEmpty()) {
@@ -2040,10 +2261,7 @@ class HuaweiBleManager(
                     nightEnd = nightEnd,
                     isRemEstimated = sleepAnalysis.isRemEstimated,
                     truSleepStateBytes = stateBin.size,
-                    sleepSegments = statusSleepSegs.ifEmpty {
-                        if (nightStart > 0 && previous.nightStart == nightStart && previous.nightEnd == nightEnd)
-                            previous.sleepSegments else emptyList()
-                    }
+                    sleepSegments = sleepSegs
                 )
             }
             currentCoroutineContext().ensureActive()
@@ -2056,6 +2274,9 @@ class HuaweiBleManager(
                 if (fullHistory && changed.containsAll(listOf("steps", "history", "stress"))) lastFullHealthSyncMs = now
             }
             appendLog(LogKind.INFO, "Health aktualisiert: ${changed.joinToString()} · ${workouts0x17.size} Trainings, ${fallbackWorkouts.size} Aktivitäten")
+            if ("sleep" in changed) {
+                maybePushDailySleepToWatch(fromWakeHealthSync = true)
+            }
         } else {
             appendLog(LogKind.ERROR, "Keine Gesundheitsdaten empfangen. Letzter Stand bleibt erhalten.")
         }
@@ -2419,6 +2640,76 @@ class HuaweiBleManager(
             up.contains("HONOR") ||
             up.contains("GT") ||
             up.contains("VID-")
+    }
+
+    private fun synthesizeHypnogram(
+        deepMin: Int,
+        lightMin: Int,
+        remMin: Int,
+        awakeMin: Int,
+        startSec: Long,
+        endSec: Long
+    ): List<SleepSegmentSnapshot> {
+        val totalMin = deepMin + lightMin + remMin + awakeMin
+        if (totalMin <= 0) return emptyList()
+        val effectiveStartSec = if (startSec > 0L && endSec > startSec) startSec else (endSec - totalMin * 60L)
+        val effectiveEndSec = if (endSec > effectiveStartSec) endSec else (effectiveStartSec + totalMin * 60L)
+        val spanSec = effectiveEndSec - effectiveStartSec
+
+        // Distribute measured durations across 4 realistic sleep cycles (deep early, REM late)
+        val rawUnits = mutableListOf<Pair<Int, Int>>()
+        val cycles = 4
+        val lightShares = listOf(1, 1, 1, 1, 1, 1, 1, 1) // 8 equal half-cycle slices
+        val deepWeights = listOf(3, 3, 1, 1)
+        val remWeights = listOf(1, 1, 3, 3)
+        val awakeWeights = List(cycles) { if (awakeMin > 0) 1 else 0 }
+
+        fun splitByWeights(total: Int, weights: List<Int>): List<Int> {
+            val wSum = weights.sum()
+            if (total <= 0 || wSum <= 0) return List(weights.size) { 0 }
+            val result = MutableList(weights.size) { i -> (total * weights[i]) / wSum }
+            var rem = total - result.sum()
+            var idx = 0
+            while (rem > 0) {
+                if (weights[idx % weights.size] > 0) {
+                    result[idx % weights.size] += 1
+                    rem--
+                }
+                idx++
+            }
+            return result
+        }
+
+        val lightParts = splitByWeights(lightMin, lightShares)
+        val deepParts = splitByWeights(deepMin, deepWeights)
+        val remParts = splitByWeights(remMin, remWeights)
+        val awakeParts = splitByWeights(awakeMin, awakeWeights)
+
+        for (c in 0 until cycles) {
+            rawUnits.add(3 to lightParts[c * 2])
+            rawUnits.add(4 to deepParts[c])
+            rawUnits.add(3 to lightParts[c * 2 + 1])
+            rawUnits.add(2 to remParts[c])
+            rawUnits.add(1 to awakeParts[c])
+        }
+
+        val nonZero = rawUnits.filter { it.second > 0 }
+        if (nonZero.isEmpty()) return emptyList()
+        val sumMin = nonZero.sumOf { it.second }.toDouble()
+        val out = mutableListOf<SleepSegmentSnapshot>()
+        var cursor = effectiveStartSec
+        nonZero.forEachIndexed { idx, (stage, mins) ->
+            val segEnd = if (idx == nonZero.lastIndex) {
+                effectiveEndSec
+            } else {
+                (cursor + ((mins / sumMin) * spanSec).toLong()).coerceAtMost(effectiveEndSec)
+            }
+            if (segEnd > cursor) {
+                out.add(SleepSegmentSnapshot(cursor, segEnd, stage))
+                cursor = segEnd
+            }
+        }
+        return out
     }
 
     companion object {

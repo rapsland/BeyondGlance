@@ -224,8 +224,10 @@ class HuaweiProtocolTest {
 
         val gps = WatchWeather.buildCurrentGpsTlv(1_764_696_140, 51.67, 8.35)
         assertEquals(1_764_696_140, gps.intValue(0x01))
-        assertEquals(8, gps.value(0x02)!!.size)
-        assertEquals(8, gps.value(0x03)!!.size)
+        val lat = java.nio.ByteBuffer.wrap(gps.value(0x02)!!).order(java.nio.ByteOrder.LITTLE_ENDIAN).double
+        val lon = java.nio.ByteBuffer.wrap(gps.value(0x03)!!).order(java.nio.ByteOrder.LITTLE_ENDIAN).double
+        assertEquals(51.67, lat, 1e-6)
+        assertEquals(8.35, lon, 1e-6)
 
         val forecast = WatchWeather.buildForecastTlv(
             days = listOf(

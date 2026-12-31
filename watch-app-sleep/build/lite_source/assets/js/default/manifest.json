@@ -1,0 +1,16 @@
+{
+  "appID": "de.rapsland.beyondglance.sleep",
+  "versionName": "1.0.2",
+  "versionCode": 1000003,
+  "minPlatformVersion": 3,
+  "appName": "$string:app_name",
+  "deviceType": [
+    "liteWearable"
+  ],
+  "window": true,
+  "pages": [
+    "pages/index/index",
+    "pages/main/main"
+  ],
+  "type": "page"
+}

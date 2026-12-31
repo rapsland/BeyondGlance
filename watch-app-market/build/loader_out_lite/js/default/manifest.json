@@ -1,0 +1,16 @@
+{
+  "appID": "de.rapsland.beyondglance.market",
+  "versionName": "1.0.0",
+  "versionCode": 1000001,
+  "minPlatformVersion": 3,
+  "appName": "$string:app_name",
+  "deviceType": [
+    "liteWearable"
+  ],
+  "window": true,
+  "pages": [
+    "pages/index/index",
+    "pages/main/main"
+  ],
+  "type": "page"
+}

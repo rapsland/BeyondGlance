@@ -85,6 +85,11 @@ data class AppStrings(
     val libreAppDesc: String,
     val marstekAppTitle: String,
     val marstekAppDesc: String,
+    val sleepAppTitle: String = "Sleep",
+    val sleepAppDesc: String = "Sleep score, phases, night hypnogram & 7-day bars (de.rapsland.beyondglance.sleep). Sent once per morning.",
+    val sleepSyncLabel: String = "Sleep morning push (once/day)",
+    val sleepModeAwake: String = "When awake",
+    val sleepModeTime: String = "Fixed time",
     val enabledLabel: String,
     val disabledLabel: String,
     val installedLabel: String,
@@ -318,6 +323,11 @@ private val stringsDe = AppStrings(
     libreAppDesc = "LibreGlance Glukose-App (de.rapsland.beyondglance.libre). Sofortiger Sync beim Öffnen, sonst alle %d Min.",
     marstekAppTitle = "Marstek",
     marstekAppDesc = "MarstekBeyond Solar-/Akku-App (de.rapsland.beyondglance.marstek).",
+    sleepAppTitle = "Schlaf",
+    sleepAppDesc = "Schlafscore, Phasen (Std:Min), Nachtverlauf & 7-Tage-Balken (de.rapsland.beyondglance.sleep). Sendet 1× morgens.",
+    sleepSyncLabel = "Schlaf-Sync (1× morgens, energiesparend)",
+    sleepModeAwake = "Sobald wach",
+    sleepModeTime = "Uhrzeit",
     enabledLabel = "Aktiv",
     disabledLabel = "Deaktiviert",
     installedLabel = "Auf Uhr installiert",
@@ -846,4 +856,10 @@ fun resolveStrings(languageCode: String?, systemLocale: Locale = Locale.getDefau
     }
 }
 
-val LocalStrings = staticCompositionLocalOf { stringsDe }
+val LocalStrings = staticCompositionLocalOf { resolveStrings(null) }
+
+@androidx.compose.runtime.Composable
+internal fun isGermanUi(): Boolean = LocalStrings.current === stringsDe
+
+@androidx.compose.runtime.Composable
+internal fun tr(en: String, de: String): String = if (isGermanUi()) de else en

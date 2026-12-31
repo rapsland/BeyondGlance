@@ -51,8 +51,10 @@ import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
+import de.rapsland.huaweiwatch.data.MarketOverviewParser
+import de.rapsland.huaweiwatch.data.MarketOverviewSnapshot
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -295,6 +297,15 @@ internal fun DevicesTab(
                 val watchAppsSub = buildList {
                     if (hub.libreAppEnabled) add("Libre (${if (hub.libreSyncIntervalMinutes > 0) "${hub.libreSyncIntervalMinutes}m" else strings.manualOnly})")
                     if (hub.marstekAppEnabled) add("Marstek (${if (hub.marstekSyncIntervalMinutes > 0) "${hub.marstekSyncIntervalMinutes}m" else strings.manualOnly})")
+                    if (hub.sleepAppEnabled) {
+                        val sm = when (hub.sleepSyncMode) {
+                            0 -> strings.sleepModeAwake
+                            1 -> "%02d:%02d".format(hub.sleepSyncHour, hub.sleepSyncMinute)
+                            else -> strings.manualOnly
+                        }
+                        add("${strings.sleepAppTitle} ($sm)")
+                    }
+                    if (hub.marketOverviewEnabled) add("Market")
                 }.joinToString(" · ").ifBlank { strings.disabledLabel }
                 MenuRow(
                     icon = Icons.Default.Tune,
@@ -792,6 +803,8 @@ internal fun WatchAppSettingsScreen(
     val strings = LocalStrings.current
     val libreBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE }
     val marstekBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE }
+    val sleepBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.SLEEP_WATCH_PACKAGE }
+    val marketBin = ble.bundledApps.firstOrNull { it.packageName == WatchBinParser.MARKET_WATCH_PACKAGE }
     val libreInstalled = ble.installedApps.any {
         it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE ||
             WatchBinParser.LIBRE_WATCH_PACKAGE.startsWith(it.packageName) && it.packageName.length >= 28
@@ -799,6 +812,14 @@ internal fun WatchAppSettingsScreen(
     val marstekInstalled = ble.installedApps.any {
         it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE ||
             WatchBinParser.MARSTEK_WATCH_PACKAGE.startsWith(it.packageName) && it.packageName.length >= 28
+    }
+    val sleepInstalled = ble.installedApps.any {
+        it.packageName == WatchBinParser.SLEEP_WATCH_PACKAGE ||
+            WatchBinParser.SLEEP_WATCH_PACKAGE.startsWith(it.packageName) && it.packageName.length >= 28
+    }
+    val marketInstalled = ble.installedApps.any {
+        it.packageName == WatchBinParser.MARKET_WATCH_PACKAGE ||
+            WatchBinParser.MARKET_WATCH_PACKAGE.startsWith(it.packageName) && it.packageName.length >= 28
     }
 
     LaunchedEffect(ble.isPaired) {
@@ -874,6 +895,8 @@ internal fun WatchAppSettingsScreen(
 
                 val libreInstalledApp = ble.installedApps.firstOrNull { it.packageName == WatchBinParser.LIBRE_WATCH_PACKAGE }
                 val marstekInstalledApp = ble.installedApps.firstOrNull { it.packageName == WatchBinParser.MARSTEK_WATCH_PACKAGE }
+                val sleepInstalledApp = ble.installedApps.firstOrNull { it.packageName == WatchBinParser.SLEEP_WATCH_PACKAGE }
+                val marketInstalledApp = ble.installedApps.firstOrNull { it.packageName == WatchBinParser.MARKET_WATCH_PACKAGE }
 
                 // Libre Watch App
                 SwitchRow(
@@ -963,6 +986,96 @@ internal fun WatchAppSettingsScreen(
                     Text(strings.removeApp, maxLines = 1)
                 }
 
+                HorizontalDivider(color = Color(0xFF1F2937))
+
+                // Sleep Watch App (3 Screens: Score & Phases, Night Hypnogram, 7-Day Bars)
+                SwitchRow(
+                    title = "${strings.sleepAppTitle} (${if (sleepInstalled) strings.installedLabel else strings.notInstalledLabel})",
+                    subtitle = strings.sleepAppDesc,
+                    checked = hub.sleepAppEnabled,
+                    onCheckedChange = { store.setSleepAppEnabled(it) }
+                )
+                WatchAppVersionBadgeRow(
+                    installed = sleepInstalled,
+                    installedVersion = sleepInstalledApp?.version?.takeIf { it.isNotBlank() && it != "aktiv" },
+                    latestVersion = sleepBin?.versionName?.takeIf { it.isNotBlank() },
+                    strings = strings
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { bleManager.manualSyncSleepToWatch() },
+                        enabled = ble.isPaired && hub.sleepAppEnabled,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(strings.syncNow, maxLines = 1)
+                    }
+                    if (sleepBin != null) {
+                        Button(
+                            onClick = { bleManager.installWatchApp(sleepBin) },
+                            enabled = ble.isPaired && hub.sleepAppEnabled,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(strings.installApp, maxLines = 1)
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        pendingRemoveApp = strings.sleepAppTitle to WatchBinParser.SLEEP_WATCH_PACKAGE
+                    },
+                    enabled = ble.isPaired,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF87171)),
+                    border = BorderStroke(1.dp, if (ble.isPaired) Color(0xFF7F1D1D) else Color(0xFF1F2937))
+                ) {
+                    Text(strings.removeApp, maxLines = 1)
+                }
+
+                HorizontalDivider(color = Color(0xFF1F2937))
+
+                // Market Watch App (3 Screens: Märkte, MSCI World, MSCI Semi; pull-only from BeyondGlance cache)
+                SwitchRow(
+                    title = "Börsenübersicht (${if (marketInstalled) strings.installedLabel else strings.notInstalledLabel})",
+                    subtitle = "3 Seiten (Märkte, MSCI World, MSCI Semi) · Pull-only beim Öffnen/Tippen (de.rapsland.beyondglance.market).",
+                    checked = hub.marketOverviewEnabled,
+                    onCheckedChange = { store.setMarketOverviewEnabled(it) }
+                )
+                WatchAppVersionBadgeRow(
+                    installed = marketInstalled,
+                    installedVersion = marketInstalledApp?.version?.takeIf { it.isNotBlank() && it != "aktiv" },
+                    latestVersion = marketBin?.versionName?.takeIf { it.isNotBlank() },
+                    strings = strings
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { bleManager.manualSyncMarketToWatch() },
+                        enabled = hub.marketOverviewEnabled,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(strings.syncNow, maxLines = 1)
+                    }
+                    if (marketBin != null) {
+                        Button(
+                            onClick = { bleManager.installWatchApp(marketBin) },
+                            enabled = ble.isPaired && hub.marketOverviewEnabled,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(strings.installApp, maxLines = 1)
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        pendingRemoveApp = "Börsenübersicht" to WatchBinParser.MARKET_WATCH_PACKAGE
+                    },
+                    enabled = ble.isPaired,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF87171)),
+                    border = BorderStroke(1.dp, if (ble.isPaired) Color(0xFF7F1D1D) else Color(0xFF1F2937))
+                ) {
+                    Text(strings.removeApp, maxLines = 1)
+                }
+
                 if (ble.uploadProgress != null || !ble.installStatusText.isNullOrBlank()) {
                     HorizontalDivider(color = Color(0xFF1F2937))
                     ble.installStatusText?.let { statusTxt ->
@@ -975,7 +1088,7 @@ internal fun WatchAppSettingsScreen(
                     }
                 }
 
-                if (libreBin == null || marstekBin == null) {
+                if (libreBin == null || marstekBin == null || sleepBin == null) {
                     HorizontalDivider(color = Color(0xFF1F2937))
                     Text(strings.profileHintTitle, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFFBBF24))
                     Text(strings.profileHintBody, fontSize = 11.sp, color = Color(0xFF9CA3AF))
@@ -1008,20 +1121,120 @@ internal fun WatchAppSettingsScreen(
                 }
 
                 Text(strings.marstekIntervalLabel, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF9FAFB))
-                val marstekPresets = listOf(
+                val marstekPresetsRow1 = listOf(
                     0 to strings.manualOnly,
-                    15 to String.format(strings.everyMinutes, 15),
-                    30 to String.format(strings.everyMinutes, 30),
-                    60 to String.format(strings.everyMinutes, 60)
+                    30 to "0,5 h",
+                    60 to "1 h",
+                    120 to "2 h"
+                )
+                val marstekPresetsRow2 = listOf(
+                    240 to "4 h",
+                    480 to "8 h",
+                    720 to "12 h",
+                    1440 to "24 h"
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    marstekPresets.forEach { (mins, label) ->
+                    marstekPresetsRow1.forEach { (mins, label) ->
                         FilterChip(
                             selected = hub.marstekSyncIntervalMinutes == mins,
                             onClick = { store.setMarstekSyncIntervalMinutes(mins) },
                             label = { Text(label, maxLines = 1, fontSize = 12.sp) },
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    marstekPresetsRow2.forEach { (mins, label) ->
+                        FilterChip(
+                            selected = hub.marstekSyncIntervalMinutes == mins,
+                            onClick = { store.setMarstekSyncIntervalMinutes(mins) },
+                            label = { Text(label, maxLines = 1, fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF1F2937))
+
+                // Sleep Morning-Once Push (Default: when awake; or fixed morning time; or manual)
+                Text(strings.sleepSyncLabel, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF9FAFB))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0 to strings.sleepModeAwake,
+                        1 to strings.sleepModeTime,
+                        2 to strings.manualOnly
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = hub.sleepSyncMode == mode,
+                            onClick = { store.setSleepSyncMode(mode) },
+                            label = { Text(label, maxLines = 1, fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (hub.sleepSyncMode == 1) {
+                    val timePresets = listOf(
+                        (8 to 0) to "08:00",
+                        (9 to 0) to "09:00",
+                        (10 to 0) to "10:00",
+                        (11 to 0) to "11:00"
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        timePresets.forEach { (hm, label) ->
+                            FilterChip(
+                                selected = hub.sleepSyncHour == hm.first && hub.sleepSyncMinute == hm.second,
+                                onClick = { store.setSleepSyncTime(hm.first, hm.second) },
+                                label = { Text(label, maxLines = 1, fontSize = 12.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(onClick = {
+                            val total = (hub.sleepSyncHour * 60 + hub.sleepSyncMinute - 15 + 1440) % 1440
+                            store.setSleepSyncTime(total / 60, total % 60)
+                        }) { Text("-15m") }
+                        Text(
+                            "%02d:%02d".format(hub.sleepSyncHour, hub.sleepSyncMinute),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF818CF8)
+                        )
+                        OutlinedButton(onClick = {
+                            val total = (hub.sleepSyncHour * 60 + hub.sleepSyncMinute + 15) % 1440
+                            store.setSleepSyncTime(total / 60, total % 60)
+                        }) { Text("+15m") }
+                    }
+                }
+                if (hub.sleepLastPushedDateIso.isNotBlank()) {
+                    Text(
+                        "Letzter Schlaf-Push: ${hub.sleepLastPushedDateIso}",
+                        fontSize = 11.sp,
+                        color = Color(0xFF9CA3AF)
+                    )
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827))) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SwitchRow(
+                    title = "Börsenübersicht (MarketWatch Pro)",
+                    subtitle = "Empfängt 09:00, 15:45 & 22:00 (Europe/Berlin) per Broadcast. Keine eigene Kursabfrage in BeyondGlance.",
+                    checked = hub.marketOverviewEnabled,
+                    onCheckedChange = { store.setMarketOverviewEnabled(it) }
+                )
+                if (hub.marketOverviewEnabled) {
+                    MarketOverviewPreviewSection(hub.marketOverview)
+                    Button(
+                        onClick = { bleManager.manualSyncMarketToWatch() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Jetzt synchronisieren (MarketWatch → Uhr)")
                     }
                 }
             }
@@ -1052,6 +1265,101 @@ internal fun WatchAppSettingsScreen(
             Text("Demo-Daten laden & Vorschau testen")
         }
     }
+}
+
+@Composable
+internal fun MarketOverviewPreviewSection(snapshot: MarketOverviewSnapshot) {
+    if (!snapshot.hasValue) {
+        Text(
+            "Noch kein Stand aus MarketWatch Pro empfangen. In MarketWatch → Einstellungen → „BeyondGlance – Börsenübersicht“ aktivieren oder „Jetzt testen“ drücken.",
+            fontSize = 12.sp,
+            color = Color(0xFF9CA3AF)
+        )
+        return
+    }
+    val berlin = java.time.ZoneId.of("Europe/Berlin")
+    val refDay = java.time.Instant.ofEpochMilli(snapshot.fetchedAtMs).atZone(berlin).toLocalDate()
+    val page1 = snapshot.items.filter { it.page == 1 }
+    val page2 = snapshot.items.firstOrNull { it.page == 2 }
+    val page3 = snapshot.items.firstOrNull { it.page == 3 }
+
+    fun bpColor(bp: Int?): Color = when (MarketOverviewParser.roundedSign(bp)) {
+        1 -> Color(0xFF34D399)
+        -1 -> Color(0xFFF87171)
+        else -> Color(0xFFD1D5DB)
+    }
+
+    // Seite 1 · Märkte (4 Zeilen, Wert rechtsbündig + eigener Kursstand)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF0B1220),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Seite 1 · Märkte", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF9CA3AF))
+            page1.forEach { item ->
+                val fresh = MarketOverviewParser.formatRowFreshness(item.asOfMs, refDay)
+                val staleSuffix = if (item.staleFallback || item.status == "STALE") " · alt" else ""
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(item.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF9FAFB))
+                        Text("$fresh$staleSuffix", fontSize = 10.sp, color = Color(0xFF9CA3AF))
+                    }
+                    Text(
+                        text = MarketOverviewParser.formatChangeBp(item.changeBp),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = bpColor(item.changeBp)
+                    )
+                }
+            }
+        }
+    }
+
+    // Seite 2 · MSCI World & Seite 3 · MSCI Semi
+    listOf("Seite 2 · MSCI World" to page2, "Seite 3 · MSCI Semi" to page3).forEach { (header, item) ->
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFF0B1220),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(header, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF9CA3AF))
+                if (item == null || item.status == "NO_SOURCE") {
+                    Text("Keine Kursquelle", fontSize = 14.sp, color = Color(0xFF9CA3AF))
+                } else {
+                    val kindTag = if (item.kind == "ETF") "${item.label} · ${item.currency}" else "${item.label} · ${item.currency}"
+                    Text(kindTag, fontSize = 12.sp, color = Color(0xFFD1D5DB))
+                    Text(
+                        text = MarketOverviewParser.formatChangeBp(item.changeBp),
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = bpColor(item.changeBp)
+                    )
+                    val statusNote = when (item.status) {
+                        "PRELIMINARY" -> " (vorläufig)"
+                        "STALE" -> " (letzter gültiger Stand)"
+                        "ERROR" -> " (Abruffehler)"
+                        else -> ""
+                    }
+                    Text(
+                        text = "${MarketOverviewParser.formatFullStand(item.asOfMs)}$statusNote",
+                        fontSize = 11.sp,
+                        color = Color(0xFF9CA3AF)
+                    )
+                }
+            }
+        }
+    }
+    Text(
+        text = "Slot: ${snapshot.slot.ifBlank { "–" }} · P2P-Größe: ${MarketOverviewParser.buildWatchP2pPayloadJson(snapshot).toString().toByteArray(Charsets.UTF_8).size} B",
+        fontSize = 10.sp,
+        color = Color(0xFF6B7280)
+    )
 }
 
 @Composable

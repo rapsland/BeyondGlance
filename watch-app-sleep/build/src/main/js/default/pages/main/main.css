@@ -1,0 +1,319 @@
+.screen {
+    width: 454px;
+    height: 454px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    background-color: #000000;
+}
+
+.page {
+    width: 454px;
+    height: 454px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    background-color: #000000;
+}
+
+.main-stack {
+    width: 454px;
+    height: 454px;
+    background-color: #000000;
+}
+
+.score-arc {
+    left: 0px;
+    top: 0px;
+    width: 454px;
+    height: 454px;
+    center-x: 227px;
+    center-y: 227px;
+    radius: 215px;
+    start-angle: 0deg;
+    total-angle: 360deg;
+    stroke-width: 16px;
+    color: #818CF8;
+    background-color: #1F2937;
+}
+
+/*
+ * GT 2 Pro LiteOS font map (verified on physical hardware):
+ * - 22px: digits & time glyphs only (0-9 : - . h m A) — NEVER use for German/Latin text!
+ * - 26px: compact full-alphabet font (crisp, no clipping)
+ * - 30px: medium full-alphabet font (titles & hero values)
+ * - 38px: large full-alphabet font
+ */
+.dots-ring {
+    left: 142px;
+    top: 44px;
+    width: 170px;
+    height: 36px;
+    font-size: 26px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.hero-val-ring {
+    left: 77px;
+    top: 84px;
+    width: 300px;
+    height: 44px;
+    font-size: 30px;
+    color: #34D399;
+    text-align: center;
+}
+
+.metric-box-ring {
+    left: 77px;
+    top: 136px;
+    width: 300px;
+    height: 176px;
+    border-radius: 24px;
+    background-color: #111827;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+}
+
+.metric-deep {
+    width: 280px;
+    height: 38px;
+    font-size: 26px;
+    color: #818CF8;
+    text-align: center;
+}
+
+.metric-light {
+    width: 280px;
+    height: 38px;
+    font-size: 26px;
+    color: #38BDF8;
+    text-align: center;
+}
+
+.metric-rem {
+    width: 280px;
+    height: 38px;
+    font-size: 26px;
+    color: #34D399;
+    text-align: center;
+}
+
+.metric-awake {
+    width: 280px;
+    height: 38px;
+    font-size: 26px;
+    color: #F87171;
+    text-align: center;
+}
+
+.sync-pill-ring {
+    left: 109px;
+    top: 324px;
+    width: 236px;
+    height: 44px;
+    border-radius: 22px;
+    background-color: #0F172A;
+    justify-content: center;
+    align-items: center;
+}
+
+.sync-text-ring {
+    width: 220px;
+    height: 34px;
+    font-size: 26px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.dots {
+    width: 280px;
+    height: 40px;
+    margin-top: 26px;
+    font-size: 30px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.detail-sub {
+    width: 340px;
+    height: 36px;
+    margin-top: 4px;
+    font-size: 26px;
+    color: #E5E7EB;
+    text-align: center;
+}
+
+.chart-box-night {
+    width: 356px;
+    height: 150px;
+    margin-top: 10px;
+    border-radius: 20px;
+    background-color: #111827;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+}
+
+.nbar-col {
+    width: 20px;
+    height: 128px;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+}
+
+.nbar-fg {
+    width: 14px;
+    height: 16px;
+    border-radius: 4px;
+    background-color: #38BDF8;
+}
+
+.time-row {
+    width: 340px;
+    height: 32px;
+    margin-top: 8px;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.time-lbl {
+    width: 104px;
+    height: 30px;
+    font-size: 22px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.legend-row {
+    width: 360px;
+    height: 42px;
+    margin-top: 8px;
+    border-radius: 21px;
+    background-color: #0F172A;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+}
+
+.leg-deep {
+    width: 72px;
+    height: 34px;
+    font-size: 26px;
+    color: #818CF8;
+    text-align: center;
+}
+
+.leg-light {
+    width: 100px;
+    height: 34px;
+    font-size: 26px;
+    color: #38BDF8;
+    text-align: center;
+}
+
+.leg-rem {
+    width: 74px;
+    height: 34px;
+    font-size: 26px;
+    color: #34D399;
+    text-align: center;
+}
+
+.leg-awake {
+    width: 84px;
+    height: 34px;
+    font-size: 26px;
+    color: #F87171;
+    text-align: center;
+}
+
+.chart-box-week {
+    width: 366px;
+    height: 184px;
+    margin-top: 10px;
+    border-radius: 20px;
+    background-color: #111827;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+}
+
+.y-axis-lg {
+    width: 56px;
+    height: 122px;
+    margin-bottom: 34px;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.y-lbl-sm {
+    width: 54px;
+    height: 28px;
+    font-size: 22px;
+    color: #9CA3AF;
+    text-align: right;
+}
+
+.y-line-lg {
+    width: 2px;
+    height: 122px;
+    margin-bottom: 34px;
+    margin-left: 4px;
+    margin-right: 4px;
+    background-color: #374151;
+}
+
+.wbar-wrap {
+    width: 40px;
+    height: 160px;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+}
+
+.wbar-area {
+    width: 40px;
+    height: 122px;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+}
+
+.wbar-fg {
+    width: 24px;
+    height: 10px;
+    border-radius: 6px;
+    background-color: #34D399;
+}
+
+.w-lbl {
+    width: 40px;
+    height: 34px;
+    margin-top: 2px;
+    font-size: 26px;
+    color: #9CA3AF;
+    text-align: center;
+}
+
+.sync-pill {
+    width: 240px;
+    height: 44px;
+    margin-top: 12px;
+    border-radius: 22px;
+    background-color: #0F172A;
+    justify-content: center;
+    align-items: center;
+}
+
+.sync-text {
+    width: 224px;
+    height: 34px;
+    font-size: 26px;
+    color: #9CA3AF;
+    text-align: center;
+}

@@ -1,0 +1,73 @@
+<div class="screen" onswipe="onSwipe">
+    <!-- SCREEN 1: MÄRKTE (4 ROWS, RIGHT-ALIGNED %) -->
+    <div class="page" if="{{view == 'markets'}}">
+        <text class="title-top" onclick="toggleView">Maerkte</text>
+
+        <div class="rows-box">
+            <div class="m-row">
+                <div class="m-left">
+                    <text class="m-name">{{r0Name}}</text>
+                    <text class="m-time">{{r0Time}}</text>
+                </div>
+                <text class="m-val" style="color: {{r0Color}};">{{r0Val}}</text>
+            </div>
+            <div class="m-row">
+                <div class="m-left">
+                    <text class="m-name">{{r1Name}}</text>
+                    <text class="m-time">{{r1Time}}</text>
+                </div>
+                <text class="m-val" style="color: {{r1Color}};">{{r1Val}}</text>
+            </div>
+            <div class="m-row">
+                <div class="m-left">
+                    <text class="m-name">{{r2Name}}</text>
+                    <text class="m-time">{{r2Time}}</text>
+                </div>
+                <text class="m-val" style="color: {{r2Color}};">{{r2Val}}</text>
+            </div>
+            <div class="m-row">
+                <div class="m-left">
+                    <text class="m-name">{{r3Name}}</text>
+                    <text class="m-time">{{r3Time}}</text>
+                </div>
+                <text class="m-val" style="color: {{r3Color}};">{{r3Val}}</text>
+            </div>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text" style="color: {{syncColor}};">{{syncText}}</text>
+        </div>
+    </div>
+
+    <!-- SCREEN 2: MSCI WORLD -->
+    <div class="page" if="{{view == 'world'}}">
+        <text class="title-top" onclick="toggleView">{{p2Title}}</text>
+        <text class="sub-cur">{{p2Cur}}</text>
+
+        <div class="hero-card">
+            <text class="hero-pct" style="color: {{p2Color}};">{{p2Val}}</text>
+            <text class="hero-stand">{{p2Stand}}</text>
+            <text class="hero-note">{{p2Note}}</text>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text" style="color: {{syncColor}};">{{syncText}}</text>
+        </div>
+    </div>
+
+    <!-- SCREEN 3: MSCI SEMI -->
+    <div class="page" if="{{view == 'semi'}}">
+        <text class="title-top" onclick="toggleView">{{p3Title}}</text>
+        <text class="sub-cur">{{p3Cur}}</text>
+
+        <div class="hero-card">
+            <text class="hero-pct" style="color: {{p3Color}};">{{p3Val}}</text>
+            <text class="hero-stand">{{p3Stand}}</text>
+            <text class="hero-note">{{p3Note}}</text>
+        </div>
+
+        <div class="sync-pill" onclick="requestSync">
+            <text class="sync-text" style="color: {{syncColor}};">{{syncText}}</text>
+        </div>
+    </div>
+</div>

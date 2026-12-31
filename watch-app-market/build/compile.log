@@ -1,0 +1,17 @@
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-market\build\src\main\js\default\pages\main\main.css:5:5
+ Value `flex-start` is the default value of the `justify-content` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-market\build\src\main\js\default\pages\main\main.css:14:5
+ Value `flex-start` is the default value of the `justify-content` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-market\build\src\main\js\default\pages\main\main.css:43:5
+ Value `row` is the default value of the `flex-direction` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-market\build\src\main\js\default\pages\main\main.css:61:5
+ Value `left` is the default value of the `text-align` attribute (the value can be removed). [39m 
+
+ NOTE File:C:\Users\Rapsland\Python_projects\Huawei_Watch\watch-app-market\build\src\main\js\default\pages\main\main.css:69:5
+ Value `left` is the default value of the `text-align` attribute (the value can be removed). [39m 
+
+[34m COMPILE RESULT:SUCCESS {"NOTE":5} [39m
+

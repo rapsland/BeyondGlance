@@ -90,10 +90,11 @@ class ExternalDataReceiver : BroadcastReceiver() {
                 val isStaleCachedEcho = prevUpdatedAtMs > 0L &&
                     incomingUpdatedAtMs == prevUpdatedAtMs &&
                     (nowMs - incomingUpdatedAtMs) > 15_000L
+                val scheduledWake = app.bleManager.consumeScheduledMarstekWake()
                 val marstekRequested = app.bleManager.isWatchAppRecentlyActive(WatchBinParser.MARSTEK_WATCH_PACKAGE, windowMs = 25_000L)
                 val legacyRequested = app.bleManager.isWatchAppRecentlyActive(WatchBinParser.DEFAULT_WATCH_PACKAGE, windowMs = 25_000L)
-                if (st.marstekAppEnabled && !isStaleCachedEcho && (marstekRequested || legacyRequested)) {
-                    val marstekTarget = if (legacyRequested && !marstekRequested) {
+                if (st.marstekAppEnabled && (scheduledWake || (!isStaleCachedEcho && (marstekRequested || legacyRequested)))) {
+                    val marstekTarget = if (legacyRequested && !marstekRequested && !scheduledWake) {
                         WatchBinParser.DEFAULT_WATCH_PACKAGE
                     } else {
                         WatchBinParser.MARSTEK_WATCH_PACKAGE
@@ -101,7 +102,7 @@ class ExternalDataReceiver : BroadcastReceiver() {
                     app.bleManager.pushSnapshotToWatch(
                         destinationPkg = marstekTarget,
                         forceIfInactive = true,
-                        allowWake = false
+                        allowWake = scheduledWake
                     )
                 }
                 app.updateMirrorNotificationIfEnabled()

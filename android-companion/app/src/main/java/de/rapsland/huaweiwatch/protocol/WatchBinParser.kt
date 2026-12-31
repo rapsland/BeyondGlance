@@ -27,6 +27,8 @@ object WatchBinParser {
     const val DEFAULT_WATCH_PACKAGE = "de.rapsland.beyondglance"
     const val LIBRE_WATCH_PACKAGE = "de.rapsland.beyondglance.libre"
     const val MARSTEK_WATCH_PACKAGE = "de.rapsland.beyondglance.marstek"
+    const val SLEEP_WATCH_PACKAGE = "de.rapsland.beyondglance.sleep"
+    const val MARKET_WATCH_PACKAGE = "de.rapsland.beyondglance.market"
 
     private val SIGNATURE_MAGIC = "hw signed app   ".toByteArray(Charsets.US_ASCII)
     private val PROFILE_REGEX = Regex("""\{"version-name".*?"issuer":"[^"]*"\}""", setOf(RegexOption.DOT_MATCHES_ALL))
